@@ -1,0 +1,67 @@
+name: Publish Nebula Desk v0.3.0
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v0.3.yml'
+      - 'installer/nebula.iss'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: nebula-release-v0.3.0
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: windows-2025
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download previously verified Windows build
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 47565972160
+          name: NebulaDesk-windows-2025-x64
+          path: payload
+      - name: Package installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'payload/NebulaDesk.exe') -or !(Test-Path 'payload/_internal')) { throw 'Incomplete application payload' }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler missing' }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          & $iscc 'installer/nebula.iss'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path 'release/NebulaDesk-Setup-x64.exe')) { throw 'Installer compilation failed' }
+          Compress-Archive -Path payload/* -DestinationPath release/NebulaDesk-Portable-x64.zip -CompressionLevel Optimal -Force
+          Get-ChildItem release -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Out-File -FilePath release/SHA256SUMS.txt -Append -Encoding ascii
+          }
+      - name: Publish GitHub release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = 'v0.3.0'
+          $notes = @'
+          Dark Glass Update: tray-only AI cursor, Groq integration, OCR, custom cursor graphics and taskbar Search overlay. Win and Win+S remain native.
+          
+          **Windows x64:** download NebulaDesk-Setup-x64.exe for a per-user install, or extract the portable ZIP and run NebulaDesk.exe with its bundled dependencies.
+          
+          Both Windows CI builds and automated tests passed. Interactive Insider Beta testing is still pending. The installer is unsigned and may display a SmartScreen warning.
+          '@
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create $tag release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --target "${{ github.sha }}" --title "Nebula Desk v0.3.0 — Dark Glass" --notes "$notes" --prerelease --repo "${{ github.repository }}"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Release publishing failed' }

@@ -5,6 +5,10 @@ Milkdromeda Studios · v0.3.0 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide with an independent animated cursor, a rounded taskbar prompt bar, Groq-powered vision, local OCR and customizable cursor graphics. It never moves your real mouse.
 
+## Downloads
+
+Visit [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases) for the Windows x64 installer EXE and portable ZIP. The installer is unsigned; interactive Insider Beta verification is pending.
+
 ## Quick start
 
 1. Install [Python 3.12 x64](https://www.python.org/downloads/windows/).
