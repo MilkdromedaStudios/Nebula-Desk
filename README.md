@@ -1,193 +1,52 @@
-NebulaDesk
+# ✦ Nebula Desk
 
-A system-level Windows AI desktop assistant with global hotkey activation and local Ollama integration.
+**A second cursor for your Windows desktop.**  
+Milkdromeda Studios · v0.2.0 · Windows 10/11 x64
 
-NebulaDesk is a lightweight Windows desktop assistant that connects to locally hosted large language models via Ollama. It provides fast global activation (Alt + Space), a clean WinForms interface, and optional native components for deeper system integration.
+Nebula is a tray-first AI desktop guide with an independent animated cursor, a rounded taskbar prompt bar, Groq-powered vision, local OCR and customizable cursor graphics. It never moves your real mouse.
 
-All processing runs locally. No cloud services required.
+## Quick start
 
-✨ Features
+1. Install [Python 3.12 x64](https://www.python.org/downloads/windows/).
+2. Run `setup.bat` once. For later launches, double-click `run.vbs` (no console).
+3. Right-click the Nebula tray icon → Settings and paste a [Groq API key](https://console.groq.com/keys).
+4. Click **Ask Nebula…** on the taskbar or press **Ctrl+Alt+Space**. Enable screen vision in Settings if you want screen-aware pointing.
 
-Global Alt + Space activation
+## Windows search stays yours
 
-Clean WinForms desktop UI
+| Action | Result |
+| --- | --- |
+| Click Nebula's search bar | Focuses Nebula; no native Search click is forwarded |
+| Press Windows, then type | Normal Windows app/file search |
+| Ctrl+Alt+Space | Focus Nebula |
+| Tray → Quit | Removes overlays, leaves Windows unchanged |
 
-Local LLM integration via Ollama
+Auto placement uses Windows UI Automation to locate and cover the full native Search control. Rounded corner pixels remain hit-testable. No Explorer injection, global keyboard remapping, Search service disabling or registry hacks. If Search appears as an icon, is hidden, or cannot be detected, Nebula falls back to a floating input. To use manual replacement, open Windows Settings → Personalization → Taskbar → Search → Hide, select Manual placement in Nebula, and drag the sparkle to a free taskbar area. This does not reserve space; avoid covering pinned apps. Windows key search remains available.
 
-Optional native C++ low-level keyboard hook
+## Tray-only behavior
 
-Optional Go backend support
+No main dashboard, console, taskbar app button or persistent settings window. The cursor, message and search bar are tool overlays; settings and code review are opened only on demand. First launch uses a tray notification rather than a setup window. Enable startup in Settings.
 
-Automatic fallback to managed C# hook
+## Capabilities
 
-Fully offline operation
+- Smooth eased cursor travel; real cursor untouched.
+- Rounded violet interface, animated message fade, typewriter text and a three-second hold after typing.
+- Custom PNG, JPG, GIF, ICO, CUR, ANI and WebP images (animated formats supported).
+- Groq model availability checked at request time: GPT-OSS for text and Qwen 3.8 27B for vision, subject to current free-plan access and rate limits.
+- Optional local OCR and screenshot analysis, with explicit opt-in and capture only on submission.
+- Code generation for review and copying, never arbitrary execution.
+- Windows Credential Manager stores the API key; no API key committed to the repo.
 
-Lightweight distribution (.zip + .exe)
+## Build
 
-🏗 Architecture
+Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe`. Keep the whole output directory. The EXE uses windowed mode.
 
-NebulaDesk is composed of three modular components:
+## Windows Insider compatibility
 
-1. C# WinForms Application (Core)
+Designed for stable and Insider Beta Windows builds using documented Win32 calls and best-effort UI Automation rather than private Explorer hooks. Taskbar placement can change across builds. Actual interactive verification on an Insider machine is still required; no claim of bug-free operation. See [QA checklist](QA.md).
 
-Main UI
+## Privacy
 
-Message routing
+With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq. Close private windows before submitting. The added cursor can point and explain only; it cannot click or execute generated code.
 
-Ollama HTTP communication
-
-Fallback keyboard hook
-
-2. Optional C++ Hook DLL
-
-WH_KEYBOARD_LL low-level keyboard hook
-
-Intercepts Alt + Space
-
-Suppresses Windows system menu
-
-Higher reliability than managed hook
-
-3. Optional Go Backend
-
-Model orchestration layer
-
-Extended processing capabilities
-
-If native components are unavailable, NebulaDesk gracefully falls back to pure C# functionality.
-
-⚠ Requirements
-
-NebulaDesk requires Ollama to be installed separately.
-
-This repository does not bundle or redistribute:
-
-Ollama binaries
-
-Model weights
-
-Third-party runtimes
-
-🔧 Installation
-Step 1 — Install Ollama
-
-Download and install Ollama:
-
-https://ollama.com
-
-Verify installation:
-
-ollama --version
-Step 2 — Pull a Model
-
-NebulaDesk requires at least one local model.
-
-Example:
-
-ollama pull llama3
-
-Other supported models include:
-
-mistral
-
-phi3
-
-gemma
-
-Test manually:
-
-ollama run llama3
-
-If the model responds, Ollama is working.
-
-Step 3 — Run NebulaDesk
-
-Download the latest release .zip
-
-Extract the archive
-
-Run NebulaDesk.exe
-
-Press Alt + Space to activate
-
-🔎 Troubleshooting
-NebulaDesk Cannot Connect
-
-Check:
-
-Ollama is installed
-
-Ollama service is running
-
-A model has been pulled
-
-ollama run <model> works in terminal
-
-Test Ollama API:
-
-Open in browser:
-
-http://localhost:11434
-
-If accessible, the service is active.
-
-Hotkey Not Working
-
-Possible causes:
-
-App not running as Administrator
-
-Architecture mismatch (x86 vs x64)
-
-Native hook DLL not present
-
-Windows security restrictions
-
-The app will automatically fall back to managed mode if the DLL is unavailable.
-
-🛠 Building From Source
-C# Application
-dotnet build
-Optional C++ Hook (MinGW)
-g++ -shared -O2 -o NebulHook.dll hook.cpp -luser32 -static-libgcc -static-libstdc++
-Optional Go Backend
-go build
-📦 Distribution Model
-
-Releases contain:
-
-Prebuilt NebulaDesk.exe
-
-Optional native DLL
-
-No bundled third-party software
-
-Users must install Ollama separately.
-
-🧠 Design Philosophy
-
-NebulaDesk prioritizes:
-
-Local-first AI
-
-System-level integration
-
-Minimal latency
-
-Modular architecture
-
-Graceful degradation
-
-The application is designed to operate even if native components fail to load.
-
-📄 License
-
-MIT License
-
-You are free to use, modify, distribute, and integrate this software in commercial or non-commercial projects.
-
-See LICENSE for full terms.
-
-🏷 Topics
-
-windows winforms desktop-app ai-assistant ollama llm csharp keyboard-hook local-ai
+See LICENSE.
