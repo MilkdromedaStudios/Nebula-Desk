@@ -1,24 +1,23 @@
+"""Custom cursor graphics. The built-in pointer is vector-drawn in brand.py."""
 import io
 from pathlib import Path
 from PIL import Image, ImageSequence
-from PySide6.QtCore import Qt,QPointF
-from PySide6.QtGui import QColor,QPainter,QPen,QPixmap,QPolygonF
+from PySide6.QtGui import QPixmap
 from .core import ani_frames
+from . import brand
 def default_pixmap(size):
-    p=QPixmap(size,size); p.fill(Qt.GlobalColor.transparent)
-    q=QPainter(p); q.setRenderHint(QPainter.RenderHint.Antialiasing)
-    q.scale(size/40,size/40); q.setPen(QPen(QColor("#eef0ff"),1.5)); q.setBrush(QColor("#a78bfa"))
-    q.drawPolygon(QPolygonF([QPointF(3,2),QPointF(34,24),QPointF(20,26),QPointF(13,37)])); q.end()
-    return p
+    return brand.render_pointer(round(size*.62),1.0)[0]
 def read_skin(path,size):
-    if not path: return [(default_pixmap(size),100)]
+    """[] means: use the built-in Nebula pointer."""
+    if not path: return []
     p=Path(path)
     if p.stat().st_size>20*1024*1024: raise ValueError("Cursor files must be under 20 MB")
     out=[]
     def add(im,ms):
-        im=im.convert("RGBA"); im.thumbnail((size,size),Image.Resampling.LANCZOS)
+        im=im.convert("RGBA"); im.thumbnail((size*2,size*2),Image.Resampling.LANCZOS)
         buf=io.BytesIO(); im.save(buf,"PNG"); pm=QPixmap()
         if not pm.loadFromData(buf.getvalue(),"PNG"): raise ValueError("Invalid image")
+        pm.setDevicePixelRatio(max(1.0,max(pm.width(),pm.height())/size))
         out.append((pm,max(16,min(10000,int(ms or 100)))))
     if p.suffix.lower()==".ani":
         for frame,ms in ani_frames(p.read_bytes()):
