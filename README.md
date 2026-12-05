@@ -1,7 +1,7 @@
 # ✦ Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.2.0 · Windows 10/11 x64
+Milkdromeda Studios · v0.3.0 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide with an independent animated cursor, a rounded taskbar prompt bar, Groq-powered vision, local OCR and customizable cursor graphics. It never moves your real mouse.
 
@@ -21,7 +21,7 @@ Nebula is a tray-first AI desktop guide with an independent animated cursor, a r
 | Ctrl+Alt+Space | Focus Nebula |
 | Tray → Quit | Removes overlays, leaves Windows unchanged |
 
-Auto placement uses Windows UI Automation to locate and cover the full native Search control. Rounded corner pixels remain hit-testable. No Explorer injection, global keyboard remapping, Search service disabling or registry hacks. If Search appears as an icon, is hidden, or cannot be detected, Nebula falls back to a floating input. To use manual replacement, open Windows Settings → Personalization → Taskbar → Search → Hide, select Manual placement in Nebula, and drag the sparkle to a free taskbar area. This does not reserve space; avoid covering pinned apps. Windows key search remains available.
+Auto placement uses Windows UI Automation to locate and cover the full native Search control. Rounded corner pixels remain hit-testable. No Explorer injection, global keyboard remapping, Search service disabling or registry hacks. If Search appears as an icon or narrow button, Nebula covers it with a compact sparkle button which opens a small AI prompt panel. If Search is hidden or cannot be detected, Nebula displays a floating input and a tray notification; this is not a confirmed replacement until manual placement is configured. The tray shows the current placement state. To use manual replacement, open Windows Settings → Personalization → Taskbar → Search → Hide, select Manual placement in Nebula, and drag the sparkle to a free taskbar area. This does not reserve space; avoid covering pinned apps. Windows key search remains available.
 
 ## Tray-only behavior
 
@@ -30,7 +30,7 @@ No main dashboard, console, taskbar app button or persistent settings window. Th
 ## Capabilities
 
 - Smooth eased cursor travel; real cursor untouched.
-- Rounded violet interface, animated message fade, typewriter text and a three-second hold after typing.
+- Dark translucent graphite-glass interface (alpha tint, not native acrylic blur), rounded frameless settings and reply panels, compact AI prompt, animated message fade, typewriter text and a three-second hold after typing.
 - Custom PNG, JPG, GIF, ICO, CUR, ANI and WebP images (animated formats supported).
 - Groq model availability checked at request time: GPT-OSS for text and Qwen 3.8 27B for vision, subject to current free-plan access and rate limits.
 - Optional local OCR and screenshot analysis, with explicit opt-in and capture only on submission.

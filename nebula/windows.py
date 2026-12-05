@@ -14,6 +14,11 @@ if sys.platform=="win32":
     k.CloseHandle.argtypes=[W.HANDLE]
     u.RegisterHotKey.argtypes=[W.HWND,C.c_int,W.UINT,W.UINT]; u.RegisterHotKey.restype=W.BOOL
     u.UnregisterHotKey.argtypes=[W.HWND,C.c_int]
+    u.SetWindowPos.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT]; u.SetWindowPos.restype=W.BOOL
+def keep_above(hwnd):
+    # HWND_TOPMOST + SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
+    # No key hooks or input injection.
+    if sys.platform=="win32": u.SetWindowPos(hwnd,W.HWND(-1),0,0,0,0,0x0013)
 def taskbar():
     if sys.platform!="win32": return None
     h=u.FindWindowW("Shell_TrayWnd",None); r=W.RECT()

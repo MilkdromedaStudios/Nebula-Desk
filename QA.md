@@ -11,3 +11,6 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Test PNG, CUR, ANI, animated GIF, bad files, and changes in cursor size.
 - Confirm every message remains visible for three seconds after typing finishes, then fades.
 - Inspect Task Manager and Alt+Tab; only intentional tool overlays and explicitly opened dialogs should exist.
+
+- With native Search set to icon only and icon + label, verify Nebula covers the detected control and opens its prompt panel; click each corner and verify no native Search opens. Repeat with Search box at 125/150% DPI. Verify the placement status in the tray.
+- Inspect the glass UI against light and dark wallpapers: readable text, rounded panels, no native title bar on settings/reply/prompt, no taskbar button. Confirm Win and Win+S still work while Nebula input is focused.

@@ -5,6 +5,8 @@ def main():
     from PySide6.QtCore import QLockFile,QDir
     from nebula.ui import Controller
     app=QApplication(sys.argv); app.setApplicationName("Nebula Desk"); app.setQuitOnLastWindowClosed(False)
+    from nebula.glass import install_theme
+    install_theme(app)
     lock=QLockFile(QDir.tempPath()+"/NebulaDesk-single-instance.lock")
     if not lock.tryLock(100): return 0
     controller=Controller(app)

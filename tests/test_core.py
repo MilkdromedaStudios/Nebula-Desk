@@ -29,4 +29,9 @@ class CoreTests(unittest.TestCase):
         def chunk(tag,p): return struct.pack("<4sI",tag,len(p))+p+(b"\0" if len(p)%2 else b"")
         body=b"ACON"+chunk(b"anih",struct.pack("<9I",36,2,2,0,0,0,0,6,1))+chunk(b"seq ",struct.pack("<2I",1,0))+chunk(b"LIST",b"fram"+chunk(b"icon",b"one")+chunk(b"icon",b"two"))
         self.assertEqual(ani_frames(b"RIFF"+struct.pack("<I",len(body))+body),[(b"two",100),(b"one",100)])
+    def test_fractional_dpi_cover(self):
+        self.assertEqual(logical_cover((101,1001,351,1041),(0,0),1.25),(80,800,201,33))
+    def test_search_modes(self):
+        self.assertEqual(search_mode(48),"compact")
+        self.assertEqual(search_mode(250),"inline")
 if __name__=="__main__": unittest.main()

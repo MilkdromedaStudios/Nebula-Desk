@@ -81,3 +81,14 @@ def ani_frames(data):
     order=seq or list(range(len(frames)))
     if not frames or len(frames)>512 or len(order)>1024 or any(i>=len(frames) for i in order): raise ValueError("Invalid ANI frames")
     return [(frames[i],max(16,min(10000,round((rates[j] if j<len(rates) and rates[j] else default)*1000/60)))) for j,i in enumerate(order)]
+
+def logical_cover(rect,origin,dpr):
+    """Outward-round physical edges to cover native control at fractional DPI."""
+    if dpr<=0: raise ValueError("Invalid display scale")
+    x,y=origin
+    l=x+math.floor((rect[0]-x)/dpr); t=y+math.floor((rect[1]-y)/dpr)
+    r=x+math.ceil((rect[2]-x)/dpr); b=y+math.ceil((rect[3]-y)/dpr)
+    return l,t,max(1,r-l),max(1,b-t)
+
+def search_mode(width):
+    return "compact" if width<128 else "inline"

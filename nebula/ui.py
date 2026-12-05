@@ -6,10 +6,11 @@ from . import settings,windows
 from .core import duration,screen_point,valid_search
 from .agent import Agent
 from .skins import read_skin,default_pixmap
+from .glass import STYLE,GlassDialog,draw_glass,question,warning
+from .core import logical_cover,search_mode
 F=Qt.WindowType
 TOOL=F.Tool|F.FramelessWindowHint|F.WindowStaysOnTopHint
 PASSIVE=TOOL|F.WindowTransparentForInput|F.WindowDoesNotAcceptFocus
-STYLE="""QWidget {font-family:Segoe UI;font-size:13px;color:#f4f2ff;} QDialog {background:#151321;} QLabel {color:#f4f2ff;} QLineEdit,QPlainTextEdit,QSpinBox,QComboBox {background:#242036;border:1px solid #49415f;border-radius:9px;padding:7px;selection-background-color:#7254b8;} QPushButton {background:#312946;border:1px solid #51456d;border-radius:9px;padding:8px 13px;} QPushButton:hover {background:#493964;} QPushButton:disabled {color:#928ba3;} QMenu {background:#201c30;border:1px solid #4b4162;padding:6px;border-radius:10px;} QMenu::item {padding:7px 20px;border-radius:7px;} QMenu::item:selected {background:#493964;}"""
 class Bridge(QObject):
     result=Signal(object,str,str)
     failed=Signal(str)
@@ -25,7 +26,7 @@ class Cursor(QWidget):
         self.bubble.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.bubble.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.bubble.setTextFormat(Qt.TextFormat.PlainText); self.bubble.setWordWrap(True)
-        self.bubble.setStyleSheet("QLabel {background:#f1211c31;color:#f4f0ff;border:1px solid #69558d;border-radius:16px;padding:13px;font-family:Segoe UI;font-size:13px;}")
+        self.bubble.setStyleSheet("QLabel {background:rgba(23,26,38,232);color:#f2f1fa;border:1px solid rgba(149,145,180,155);border-radius:17px;padding:14px;font-family:Segoe UI;font-size:13px;}")
         self.bubble.setFixedWidth(310)
         self.opacity=QGraphicsOpacityEffect(self.bubble); self.bubble.setGraphicsEffect(self.opacity)
         self.fade=QPropertyAnimation(self.opacity,b"opacity",self); self.fade.setDuration(180); self.fade.finished.connect(self.faded)
@@ -85,41 +86,78 @@ class SearchBar(QWidget):
     sent=Signal(str)
     def __init__(self,cfg):
         super().__init__(None,TOOL)
-        self.cfg=cfg; self.search=None; self.drag=None
+        self.cfg=cfg; self.search=None; self.search_bar=None; self.drag=None; self.drag_moved=False; self.compact=False; self.anchored=False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setStyleSheet("QLineEdit {background:transparent;border:0;color:#f6f3ff;font-size:13px;padding:2px;} QPushButton {background:transparent;border:0;color:#c4b5fd;font-size:17px;padding:0;} QPushButton:hover {color:white;} QLabel {color:#c4b5fd;font-size:17px;}")
         row=QHBoxLayout(self); row.setContentsMargins(9,2,8,2); row.setSpacing(4)
-        self.glyph=QLabel("✦"); self.glyph.setToolTip("Drag to manually position Nebula"); row.addWidget(self.glyph)
+        self.glyph=QLabel("✦"); self.glyph.setAlignment(Qt.AlignmentFlag.AlignCenter); self.glyph.setToolTip("Ask Nebula · drag only in manual placement"); self.glyph.setCursor(Qt.CursorShape.PointingHandCursor); row.addWidget(self.glyph)
         self.glyph.mousePressEvent=self.drag_start; self.glyph.mouseMoveEvent=self.drag_move; self.glyph.mouseReleaseEvent=self.drag_end
         self.entry=QLineEdit(); self.entry.setMaxLength(8000); self.entry.setPlaceholderText("Ask Nebula…"); self.entry.returnPressed.connect(self.submit); row.addWidget(self.entry,1)
-        self.send=QPushButton("↗"); self.send.setFixedWidth(25); self.send.clicked.connect(self.submit); row.addWidget(self.send)
+        self.send=QPushButton("↗"); self.send.setAccessibleName("Send to Nebula"); self.send.setFixedWidth(25); self.send.clicked.connect(self.submit); row.addWidget(self.send)
+        self.entry.setAccessibleName("Ask Nebula"); self.entry.setClearButtonEnabled(True)
+        self.popup=GlassDialog("Ask Nebula","Your AI cursor is listening."); self.popup.setMinimumWidth(365)
+        self.popup_entry=QLineEdit(); self.popup_entry.setPlaceholderText("Ask Nebula…"); self.popup_entry.setMaxLength(8000); self.popup_entry.returnPressed.connect(self.submit_popup); self.popup.body.addWidget(self.popup_entry)
+        go=QPushButton("Send"); go.setObjectName("primary"); go.clicked.connect(self.submit_popup); self.popup.body.addWidget(go); self.popup_send=go
         self.resize(cfg["width"],40)
     def paintEvent(self,event):
-        # Non-zero alpha across the whole rectangle makes all corner pixels
-        # hit-testable on Windows layered windows. Never use input transparency.
-        p=QPainter(self); p.fillRect(self.rect(),QColor(18,15,28,1)); p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor("#62517e"),1)); p.setBrush(QColor("#211c32"))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),min(18,self.height()/2),min(18,self.height()/2)); p.end()
+        # The covered native Search must not show through or receive clicks.
+        # Keep ALL pixels non-transparent, including the visual rounded corners.
+        p=QPainter(self)
+        p.fillRect(self.rect(),QColor(17,19,28,255 if self.anchored else 12))
+        draw_glass(p,self.rect(),min(16,self.height()/2),opaque=self.anchored)
+        if self.entry.hasFocus() and not self.compact:
+            p.setBrush(Qt.BrushStyle.NoBrush); p.setPen(QPen(QColor("#b4a6f7"),1))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),min(15,self.height()/2),min(15,self.height()/2))
+        p.end()
     def mousePressEvent(self,event):
         self.focus_input(); event.accept()
     def focus_input(self):
-        self.show(); self.raise_(); self.activateWindow(); self.entry.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.show(); self.raise_()
+        if self.compact:
+            self.popup.adjustSize()
+            g=(QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()).availableGeometry()
+            x=max(g.left(),min(self.x(),g.right()-self.popup.width()+1))
+            y=max(g.top(),min(self.y()-self.popup.height()-8,g.bottom()-self.popup.height()+1))
+            self.popup.move(x,y); self.popup.show(); self.popup.raise_(); self.popup.activateWindow()
+            self.popup_entry.setFocus(Qt.FocusReason.MouseFocusReason)
+        else:
+            self.activateWindow(); self.entry.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.update()
+    def submit_popup(self):
+        t=self.popup_entry.text().strip()
+        if t and self.popup_entry.isEnabled():
+            self.popup_entry.clear(); self.popup.hide(); self.sent.emit(t)
+    def set_compact(self,value):
+        if self.compact==value: return
+        self.compact=value
+        self.entry.setVisible(not value); self.send.setVisible(not value)
+        self.layout().setContentsMargins(2,1,2,1) if value else self.layout().setContentsMargins(10,2,8,2)
+        self.glyph.setToolTip("Ask Nebula" if value else "Ask Nebula · drag only in manual placement")
+        self.update()
     def submit(self):
         t=self.entry.text().strip()
         if t and self.entry.isEnabled(): self.entry.clear(); self.sent.emit(t)
     def busy(self,yes):
         self.entry.setEnabled(not yes); self.send.setEnabled(not yes); self.entry.setPlaceholderText("Thinking…" if yes else "Ask Nebula…")
+        self.popup_entry.setEnabled(not yes); self.popup_send.setEnabled(not yes); self.popup_entry.setPlaceholderText("Thinking…" if yes else "Ask Nebula…")
     def drag_start(self,e):
-        if e.button()==Qt.MouseButton.LeftButton: self.drag=e.globalPosition().toPoint()-self.pos()
+        if e.button()==Qt.MouseButton.LeftButton and self.cfg["mode"]=="manual":
+            self.drag=e.globalPosition().toPoint()-self.pos(); self.drag_moved=False
         e.accept()
     def drag_move(self,e):
-        if self.drag is not None: self.move(e.globalPosition().toPoint()-self.drag)
+        if self.drag is not None:
+            dest=e.globalPosition().toPoint()-self.drag
+            if self.drag_moved or (dest-self.pos()).manhattanLength()>6:
+                self.drag_moved=True; self.move(dest)
         e.accept()
     def drag_end(self,e):
-        if self.drag is not None:
-            self.drag=None; g=QGuiApplication.primaryScreen().geometry()
-            self.cfg.update(offset=self.x()-g.x(),mode="manual"); settings.save(self.cfg); self.reposition()
+        moved=self.drag is not None and self.drag_moved
+        self.drag=None
+        if moved:
+            g=QGuiApplication.primaryScreen().geometry()
+            self.cfg.update(offset=self.x()-g.x()); settings.save(self.cfg); self.reposition()
+        else: self.focus_input()
         e.accept()
     def reposition(self):
         if self.drag is not None: return
@@ -128,17 +166,18 @@ class SearchBar(QWidget):
         g=screen.geometry(); avail=screen.availableGeometry(); dpr=screen.devicePixelRatio()
         rect=windows.taskbar(); mode=self.cfg["mode"]
         def local(r):
-            return QRect(g.x()+round((r[0]-g.x())/dpr),g.y()+round((r[1]-g.y())/dpr),max(1,round((r[2]-r[0])/dpr)),max(1,round((r[3]-r[1])/dpr)))
+            return QRect(*logical_cover(r,(g.x(),g.y()),dpr))
         bar=local(rect) if rect else None
         if bar and ((bar.width()>bar.height() and bar.height()<8) or (bar.height()>bar.width() and bar.width()<8)):
             self.hide(); return
-        if mode=="auto" and valid_search(self.search,rect):
+        if mode=="auto" and self.search_bar==rect and valid_search(self.search,rect):
             sr=local(self.search)
-            # Cover the entire native control, not an inset rectangle.
-            if sr.width()>=95:
-                if self.geometry()!=sr: self.setGeometry(sr)
-                if not self.isVisible(): self.show()
-                return
+            self.anchored=True; self.set_compact(search_mode(sr.width())=="compact")
+            if self.geometry()!=sr: self.setGeometry(sr)
+            if not self.isVisible(): self.show()
+            windows.keep_above(int(self.winId()))
+            return
+        self.anchored=False; self.set_compact(False)
         w=min(self.cfg["width"],avail.width()); h=40
         x=g.x()+(self.cfg["offset"] if self.cfg["offset"] is not None else (g.width()-w)//2)
         x=max(g.left(),min(x,g.right()-w+1))
@@ -152,6 +191,7 @@ class SearchBar(QWidget):
         r=QRect(x,y,w,h)
         if self.geometry()!=r: self.setGeometry(r)
         if not self.isVisible(): self.show()
+        self.update()
 
 class Hotkey(QAbstractNativeEventFilter):
     def __init__(self,callback): super().__init__(); self.callback=callback
@@ -163,15 +203,12 @@ class Hotkey(QAbstractNativeEventFilter):
                 QTimer.singleShot(0,self.callback); return True,0
         return False,0
 
-class Preferences(QDialog):
+class Preferences(GlassDialog):
     def __init__(self,app):
-        super().__init__(None,F.Tool|F.WindowCloseButtonHint|F.WindowTitleHint)
-        self.app=app; c=app.cfg
-        self.setWindowTitle("Nebula Desk · Settings"); self.setMinimumWidth(490); self.setStyleSheet(STYLE)
-        root=QVBoxLayout(self); root.setContentsMargins(22,20,22,20)
-        title=QLabel("✦  Nebula Desk"); title.setStyleSheet("font-size:25px;font-weight:600;color:#c4b5fd;"); root.addWidget(title)
-        root.addWidget(QLabel("Your desktop, with a little more intelligence."))
-        form=QFormLayout(); root.addLayout(form)
+        super().__init__("Settings","Your desktop, with a little more intelligence.")
+        self.app=app; c=app.cfg; self.setMinimumWidth(530)
+        root=self.body
+        form=QFormLayout(); form.setVerticalSpacing(10); form.setHorizontalSpacing(16); root.addLayout(form)
         self.key=QLineEdit(app.key); self.key.setEchoMode(QLineEdit.EchoMode.Password); self.key.setPlaceholderText("gsk_…"); form.addRow("Groq API key",self.key)
         link=QLabel('<a style="color:#c4b5fd" href="https://console.groq.com/keys">Get a free-plan API key ↗</a>'); link.setOpenExternalLinks(True); form.addRow("",link)
         self.screen=QCheckBox("Share a screenshot on each submitted prompt"); self.screen.setChecked(c["screen"]); form.addRow("Screen vision",self.screen)
@@ -188,9 +225,9 @@ class Preferences(QDialog):
         hint=QLabel("Win → type still finds apps. Ctrl+Alt+Space focuses Nebula. If automatic placement fails, hide Search in Windows taskbar settings and choose manual or floating placement."); hint.setWordWrap(True); root.addWidget(hint)
         buttons=QHBoxLayout(); root.addLayout(buttons); buttons.addStretch()
         cancel=QPushButton("Cancel"); cancel.clicked.connect(self.reject); buttons.addWidget(cancel)
-        save=QPushButton("Save"); save.clicked.connect(self.apply); buttons.addWidget(save)
+        save=QPushButton("Save changes"); save.setObjectName("primary"); save.clicked.connect(self.apply); buttons.addWidget(save)
     def pick(self):
-        p,_=QFileDialog.getOpenFileName(self,"Choose cursor","","Cursor graphics (*.png *.jpg *.jpeg *.webp *.gif *.ico *.cur *.ani *.bmp);;All files (*)")
+        p,_=QFileDialog.getOpenFileName(self,"Choose cursor","","Cursor graphics (*.png *.jpg *.jpeg *.webp *.gif *.ico *.cur *.ani *.bmp);;All files (*)",options=QFileDialog.Option.DontUseNativeDialog)
         if p: self.skin.setText(p)
     def apply(self):
         c=self.app.cfg.copy()
@@ -198,7 +235,7 @@ class Preferences(QDialog):
             read_skin(self.skin.text(),self.size.value())
             c.update(screen=self.screen.isChecked(),ocr=self.ocr.isChecked(),cursor_path=self.skin.text(),size=self.size.value(),speed=self.speed.value(),width=self.width.value(),mode=["auto","manual","floating"][self.mode.currentIndex()],startup=self.start.isChecked())
             settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)
-        except Exception as e: QMessageBox.warning(self,"Settings not saved",str(e)); return
+        except Exception as e: warning("Settings not saved",str(e)); return
         self.app.cfg.update(c); self.app.key=self.key.text().strip(); self.app.cursor.reload(); self.app.layout(); self.accept()
 
 class Controller(QObject):
@@ -210,16 +247,18 @@ class Controller(QObject):
         self.bar=SearchBar(self.cfg); self.bar.sent.connect(self.submit)
         g=qt.primaryScreen().availableGeometry(); self.cursor.move(g.right()-110,g.bottom()-140); self.cursor.show(); self.bar.reposition()
         self.tray=QSystemTrayIcon(QIcon(default_pixmap(48)),self); self.tray.setToolTip("Nebula Desk")
-        self.menu=QMenu(); self.menu.setStyleSheet(STYLE)
+        self.menu=QMenu(); self.menu.setWindowFlag(F.FramelessWindowHint,True); self.menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); self.menu.setStyleSheet(STYLE)
         self.menu.addAction("Ask Nebula",self.focus_input); self.menu.addAction("Settings",self.open_settings)
         self.vision=self.menu.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.setChecked(self.cfg["screen"]); self.vision.triggered.connect(self.toggle_vision)
         self.menu.addAction("Last reply / code",self.show_code); self.menu.addAction("Demo cursor",self.demo)
         self.menu.addAction("Show / hide overlays",self.toggle)
-        self.menu.addAction("Windows taskbar settings",lambda:os.startfile("ms-settings:taskbar"))
+        self.menu.addAction("Configure Windows taskbar…",lambda:os.startfile("ms-settings:taskbar"))
+        self.placement=self.menu.addAction("Placement: detecting Search…"); self.placement.setEnabled(False)
+        self.fallback_notified=False
         self.menu.addSeparator(); self.menu.addAction("Quit",self.quit); self.tray.setContextMenu(self.menu); self.tray.activated.connect(self.activated); self.tray.show()
         self.bridge.result.connect(self.receive); self.bridge.failed.connect(self.error); self.bridge.discovered.connect(self.found)
-        self.timer=QTimer(self); self.timer.timeout.connect(self.layout); self.timer.start(300)
-        self.discovery=QTimer(self); self.discovery.timeout.connect(self.discover); self.discovery.start(5000); self.discover()
+        self.timer=QTimer(self); self.timer.timeout.connect(self.layout); self.timer.start(200)
+        self.discovery=QTimer(self); self.discovery.timeout.connect(self.discover); self.discovery.start(1800); self.discover()
         self.hotkey=Hotkey(self.focus_input); qt.installNativeEventFilter(self.hotkey); self.hotkey_ok=windows.register(self.bar.winId())
         if not self.key: QTimer.singleShot(400,lambda:self.tray.showMessage("Welcome to Nebula Desk","Open Settings from the tray to enter your Groq API key."))
     def activated(self,reason):
@@ -227,18 +266,24 @@ class Controller(QObject):
     def layout(self):
         if self.hidden or self.capturing: return
         # Never compete with Start/Search when the user presses Windows.
-        if windows.shell_search_active(): self.bar.hide(); return
+        if windows.shell_search_active(): self.bar.hide(); self.bar.popup.hide(); return
         self.bar.reposition()
+        if hasattr(self,"placement"):
+            self.placement.setText("Placement: native Search replaced" if self.bar.anchored else "Placement: "+("manual" if self.cfg["mode"]=="manual" else "floating"))
     def discover(self):
         if self.discover_busy: return
         self.discover_busy=True
         def work():
-            try: result=windows.search_rect()
-            except Exception: result=None
-            self.bridge.discovered.emit(result)
+            try:
+                before=windows.taskbar(); result=windows.search_rect(); after=windows.taskbar()
+                self.bridge.discovered.emit((result if before==after else None,after))
+            except Exception: self.bridge.discovered.emit((None,None))
         threading.Thread(target=work,daemon=True).start()
     def found(self,r):
-        self.discover_busy=False; self.bar.search=r; self.layout()
+        self.discover_busy=False; self.bar.search,self.bar.search_bar=r; self.layout()
+        if self.cfg["mode"]=="auto" and not self.bar.search and not self.fallback_notified:
+            self.fallback_notified=True
+            self.tray.showMessage("Nebula Desk","Native Search not detected. Use Windows taskbar settings to hide Search, then choose Manual placement in Nebula.")
     def focus_input(self):
         if self.capturing: return
         self.hidden=False; self.cursor.show(); self.bar.reposition(); self.bar.focus_input()
@@ -251,19 +296,19 @@ class Controller(QObject):
     def toggle_vision(self,yes):
         if self.busy: self.vision.setChecked(self.cfg["screen"]); return
         if yes:
-            yes=QMessageBox.question(None,"Enable vision?","Submitted prompts will send the current monitor image and detected text to Groq.")==QMessageBox.StandardButton.Yes
+            yes=question("Enable screen vision?","Submitted prompts will send the current monitor image and detected text to Groq.")
         self.cfg["screen"]=yes; self.vision.setChecked(yes); settings.save(self.cfg)
     def toggle(self):
         if self.busy: return
         self.hidden=not self.hidden
-        if self.hidden: self.cursor.clear(); self.cursor.hide(); self.bar.hide()
+        if self.hidden: self.cursor.clear(); self.cursor.hide(); self.bar.hide(); self.bar.popup.hide()
         else: self.cursor.show(); self.layout()
     def submit(self,prompt):
         if self.busy: return
-        if not self.key: self.bar.entry.setText(prompt); self.open_settings(); return
+        if not self.key: self.bar.entry.setText(prompt); self.bar.popup_entry.setText(prompt); self.open_settings(); return
         self.busy=True; self.bar.busy(True); self.cursor.clear(); self.capture_rect=None
         if self.cfg["screen"]:
-            self.capturing=True; self.capture_screen=QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen(); self.bar.hide(); self.cursor.hide()
+            self.capturing=True; self.capture_screen=QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen(); self.cursor.hide()
             QTimer.singleShot(180,lambda:self.capture(prompt))
         else: self.request(prompt,None)
     def capture(self,prompt):
@@ -305,12 +350,12 @@ class Controller(QObject):
         self.cursor.go((g.center().x(),g.center().y()),lambda:self.cursor.message("Hi! I'm Nebula. Your real mouse stays yours.",lambda:self.cursor.go((g.right()-140,g.bottom()-140),lambda:self.cursor.message("I can point, explain and write code.",self.finish))))
     def show_code(self):
         if self.reply_dialog: self.reply_dialog.raise_(); self.reply_dialog.activateWindow(); return
-        d=QDialog(None,F.Tool|F.WindowCloseButtonHint|F.WindowTitleHint); self.reply_dialog=d; d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose); d.setWindowTitle("Nebula Desk · Last reply"); d.resize(650,460); d.setStyleSheet(STYLE)
-        layout=QVBoxLayout(d); edit=QPlainTextEdit(); edit.setReadOnly(True); edit.setPlainText((self.last_reply or "No reply yet.")+("\n\n"+self.last_code if self.last_code else "")); layout.addWidget(edit)
-        copy=QPushButton("Copy code" if self.last_code else "Copy reply"); copy.clicked.connect(lambda:self.qt.clipboard().setText(self.last_code or self.last_reply)); layout.addWidget(copy)
+        d=GlassDialog("Last reply","Review and copy the response or generated code."); self.reply_dialog=d; d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose); d.resize(650,460)
+        layout=d.body; edit=QPlainTextEdit(); edit.setReadOnly(True); edit.setPlainText((self.last_reply or "No reply yet.")+("\n\n"+self.last_code if self.last_code else "")); layout.addWidget(edit)
+        copy=QPushButton("Copy code" if self.last_code else "Copy reply"); copy.setObjectName("primary"); copy.clicked.connect(lambda:self.qt.clipboard().setText(self.last_code or self.last_reply)); layout.addWidget(copy)
         d.finished.connect(self.reply_closed); d.show()
     def reply_closed(self,_): self.reply_dialog=None
     def quit(self):
         self.timer.stop(); self.discovery.stop()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
-        self.cursor.clear(); self.cursor.bubble.close(); self.cursor.close(); self.bar.close(); self.tray.hide(); self.qt.quit()
+        self.cursor.clear(); self.cursor.bubble.close(); self.cursor.close(); self.bar.popup.close(); self.bar.close(); self.tray.hide(); self.qt.quit()
