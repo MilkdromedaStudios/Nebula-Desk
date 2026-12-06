@@ -70,7 +70,7 @@ There's no main window, console or taskbar button. The cursor, its speech card a
 
 ## Build
 
-To publish a release, bump `nebula/__version__`, then push a matching tag such as `v0.4.0`. The Release workflow tests, packages and publishes it.
+To publish a release, bump `__version__` in `nebula/__init__.py` and merge the change to `main`. The Release workflow then tests, packages and publishes `v<version>`, creating the tag. Versions that are already released are skipped.
 
 
 Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe` with the Nebula icon. After a brand change, regenerate the icon with `python tools/make_icon.py`. Keep the whole output directory. The EXE uses windowed mode.
