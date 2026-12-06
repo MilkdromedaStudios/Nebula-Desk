@@ -288,10 +288,43 @@ def calc(query):
         if v.is_integer() and abs(v)<1e15: v=int(v)
     return f"{v:,}" if isinstance(v,int) else f"{v:,.10g}"
 
+def smalltalk_reply(prompt):
+    """Exact short social messages, answered without any network or screen access."""
+    q=" ".join(str(prompt).lower().strip().split()).strip(" .!?…")
+    if re.fullmatch(r"(hi+|hello+|hey+|hiya|yo|good morning|good afternoon|good evening)( (nebula|there))?",q):
+        return "Hi! Good to see you. What can I help with?"
+    if q in ("thanks","thank you","thanks nebula","thank you nebula","thx"):
+        return "You're welcome!"
+    if q in ("how are you","how are you nebula","how's it going","how are you doing"):
+        return "I'm ready to help, and happy to hang out with you!"
+    if q in ("bye","goodbye","see you","good night"):
+        return "See you later!"
+    return None
+
+def request_policy(prompt,history=()):
+    """Return (screen decision, web allowed, app controls allowed).
+    None screen decision means a text-only router can resolve a follow-up.
+    Screen contents never authorize a web search.
+    """
+    q=" ".join(str(prompt).lower().split())
+    if smalltalk_reply(q): return False,False,False
+    action=wants_action(q)
+    direct=bool(re.search(r"\b(my screen|on (?:my|the) (?:screen|monitor|display)|screenshot|what am i looking at|which button|click here|show me where|point (?:to|at)|look at (?:my|the|this)|(?:this|that|these|those) (?:window|page|screen|error|warning|popup|dialog|button|icon|menu|tab|app|file|folder|image|picture|chart|graph|table|document|spreadsheet))\b",q))
+    ambiguous=bool(re.search(r"^(?:what(?:'s| is| does)|how|why|is|can|could|explain|fix|read|summari[sz]e|translate|describe)\b.{0,100}\b(?:this|that|it|here|the other one)\b",q))
+    supplied="\n" in str(prompt).strip() and len(str(prompt))>80
+    if supplied and not direct: ambiguous=False
+    screen=bool(direct or action) if direct or action else None if ambiguous else False
+    explicit_web=bool(re.search(r"\b(search (?:the )?(?:web|internet|online)|look (?:it|this|that|up|.+) up|look up|browse|google|online sources|find (?:a |the )?(?:website|sources|links|news)|https?://)\b",q))
+    fresh=bool(re.search(r"\b(latest|current(?:ly)?|today(?:'s)?|right now|news|weather|price|prices|benchmark|rankings?|release date|202[6-9])\b",q))
+    howto=bool(re.search(r"\b(how (?:do|can|should) i|how to)\b",q)) and bool(re.search(r"\b(in|on|using|with)\b",q))
+    web=explicit_web or (screen is False and (fresh or howto))
+    return screen,web,bool(direct or action or ambiguous)
+
 def classify(query):
     """'calc', 'ask' (talk to Nebula) or 'search' (find apps/settings)."""
     q=" ".join(query.lower().split())
     if not q: return "search"
+    if smalltalk_reply(q): return "ask"
     if calc(q) is not None: return "calc"
     words=q.split()
     if q.endswith("?") or words[0].strip("?,.!") in QUESTION or len(words)>=4: return "ask"
@@ -535,14 +568,14 @@ def screen_hint(prompt):
 ROUTER_MODELS=("openai/gpt-oss-20b","openai/gpt-oss-120b")
 ROUTER_SYSTEM="""Decide whether answering the user's request needs a screenshot of their screen. Reply with JSON only: {"screen": true} or {"screen": false}.
 true: the request is about something currently visible or open (this window, an error showing, a button, "here", what's on screen), asks where something is, or asks to operate something on screen.
-false: general knowledge, facts, rankings, news, definitions, maths, writing, coding help with the code given in the request, opening an app by name, or anything answerable without seeing the screen.
+false: greetings, small talk, general knowledge, facts, rankings, news, definitions, maths, writing, coding help with the code given in the request, opening an app by name, or anything answerable without seeing the screen. If uncertain, answer false; do not inspect a screen just in case.
 If previous turns were about the screen and this request continues that thread, answer true."""
 
 def parse_route(raw):
-    """Router reply -> bool; anything unclear means 'look at the screen'."""
+    """Only an explicit true permits capture; invalid replies fail closed."""
     try: v=extract_json(raw).get("screen")
-    except (ValueError,AttributeError): return True
-    return v if isinstance(v,bool) else True
+    except (ValueError,AttributeError): return False
+    return v is True
 
 # ------------------------------------------------------------------ voice ---
 

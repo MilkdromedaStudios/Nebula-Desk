@@ -12,12 +12,12 @@ from . import settings, windows, brand, updater, skills, voice, providers, groq,
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
-                   POINTER_ACTIONS, pill_height, logical_point, speakable, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
+                   POINTER_ACTIONS, pill_height, logical_point, speakable, smalltalk_reply, request_policy, Plan, Step, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
 from .agent import Agent, RateLimited
-from .groq import usage
+from .groq import usage, retry_scope, RequestCancelled
 from .skins import read_skin
 from .pet import Companion
-from .pet_ui import PetHome, paint_pet
+from .pet_ui import PetHome, paint_pet, paint_status
 from .glass import (STYLE, GlassDialog, draw_panel, draw_shadow, question, warning, Toggle, card, setting_row,
                     divider, buttons, ACCENT, MUTED, SUBTLE, TEXT, SHADOW)
 F = Qt.WindowType
@@ -44,6 +44,7 @@ class Bridge(QObject):
     voice_dl_progress = Signal(int)
     voice_dl_done = Signal(str)
     models_loaded = Signal(str, object)
+    round_event = Signal(object)
 
 
 def overlay(w):
@@ -644,7 +645,8 @@ class SearchBar(QWidget):
         self.popup.set_compact(False); self.chip = ""
         self.glow = 0.0; self.glow_timer = QTimer(self); self.glow_timer.setInterval(16); self.glow_timer.timeout.connect(self.glow_step)
         self.pet_palette = None; self.pet_awake = False; self.pet_until = 0.0
-        self.pet_timer = QTimer(self); self.pet_timer.setSingleShot(True); self.pet_timer.timeout.connect(self.update)
+        self.companion_status = "sleeping"; self.companion_out=False; self.retrying=False
+        self.pet_timer = QTimer(self); self.pet_timer.setSingleShot(True); self.pet_timer.timeout.connect(lambda:(self.refresh_status(),self.update()))
         self.cool_until = 0.0; self.cool_timer = QTimer(self); self.cool_timer.setInterval(1000); self.cool_timer.timeout.connect(self.cool_step)
         self.is_busy = False; self.listening = ""
         self.mic = MicButton(self); self.mic.setVisible(bool(cfg.get("voice", True)))
@@ -671,7 +673,7 @@ class SearchBar(QWidget):
         self.update_chip()
     def set_listening(self, state, level=None):
         """'' | 'listening' | 'transcribing' — shown on the mic and in the placeholder."""
-        self.listening = state; self.mic.set_state(state or "idle", level); self.set_placeholder()
+        self.listening = state; self.mic.set_state(state or "idle", level); self.set_placeholder(); self.refresh_status(); self.update()
     def paintEvent(self, event):
         p = QPainter(self); p.setRenderHint(AA); r = QRectF(self.rect())
         # Alpha-1 base: invisible, but every pixel still catches clicks so the
@@ -711,15 +713,24 @@ class SearchBar(QWidget):
         p.end()
     def flash_pet(self,seconds=4):
         self.pet_until=time.monotonic()+seconds
-        self.pet_timer.start(max(1,round(seconds*1000))); self.update()
+        self.pet_timer.start(max(1,round(seconds*1000))); self.refresh_status(); self.update()
     def pet_face_visible(self):
         return self.cfg.get("pet_mode",True) and time.monotonic()<self.pet_until
+    def status_name(self):
+        if self.retrying or self.cool_until>time.monotonic(): return "waiting"
+        if self.listening: return "listening" if self.listening=="listening" else "thinking"
+        if self.is_busy: return "thinking"
+        if self.companion_out or self.pet_face_visible() or self.hover: return "awake"
+        return "sleeping"
+    def refresh_status(self):
+        status=self.status_name()
+        if status!=self.companion_status:
+            self.companion_status=status; self.setToolTip("Nebula · "+status.capitalize()); self.update()
     def paint_home_pet(self,p,c,s):
-        if not self.pet_face_visible():
+        if not self.cfg.get("pet_mode",True):
             brand.mark(p,QRectF(c.x()-s/2,c.y()-s/2,s,s)); return
-        size=min(self.height()-4, max(16,s*1.22))
-        mood="thinking" if self.is_busy or self.listening else "happy"
-        paint_pet(p,QRectF(c.x()-size/2,c.y()-size/2,size,size),mood,palette=self.pet_palette,pointing=False)
+        size=min(self.height()-4, max(16,s*1.12))
+        paint_status(p,QRectF(c.x()-size/2,c.y()-size/2,size,size),self.status_name(),self.pet_face_visible(),self.pet_palette)
     def pill(self):
         """The visible pill: slim and centred in the taskbar slot. The window
         itself still covers the whole native Search button to catch clicks."""
@@ -757,10 +768,12 @@ class SearchBar(QWidget):
     def cool_step(self):
         left = self.cool_until - time.monotonic()
         if left <= 0: self.cool_timer.stop(); self.cool_until = 0.0
-        self.set_placeholder()
+        self.set_placeholder(); self.refresh_status(); self.update()
     def set_placeholder(self):
         left = self.cool_until - time.monotonic()
-        text = ("Listening… pause or click to finish" if self.listening == "listening" else
+        text = (f"Resuming in {fmt_wait(left)} · Esc cancels" if self.retrying and left>0 else
+                "Resuming…" if self.retrying else
+                "Listening… pause or click to finish" if self.listening == "listening" else
                 "Transcribing…" if self.listening == "transcribing" else
                 "Nebula is thinking…" if self.is_busy else
                 f"{groq.active['name']} limit reached · resets in {fmt_wait(left)}" if left > 0 else "Search or ask Nebula")
@@ -773,7 +786,7 @@ class SearchBar(QWidget):
         w = QFontMetrics(QApplication.font()).horizontalAdvance(self.chip) + 30 if self.chip else 10
         self.layout().setContentsMargins(34, 0, w + self.mic_space(), 0); self.update()
     def enterEvent(self, e): self.hover = True; self.flash_pet()
-    def leaveEvent(self, e): self.hover = False; self.update()
+    def leaveEvent(self, e): self.hover = False; self.refresh_status(); self.update()
 
     # ---------------------------------------------------------- input ---
     def mousePressEvent(self, e):
@@ -872,7 +885,7 @@ class SearchBar(QWidget):
         for ent in (self.entry, self.popup_entry): ent.setEnabled(not yes)
         self.set_placeholder()
         if yes: self.popup.hide()
-        self.update()
+        self.refresh_status(); self.update()
     def pinned(self):
         return self.entry.hasFocus() or self.popup.isVisible() or self.drag is not None
 
@@ -1151,6 +1164,8 @@ class Preferences(GlassDialog):
             windows.set_searchbox_mode(2); settings.save(self.app.cfg); self.native.setEnabled(False); self.native.setText("Applied")
             self.app.tray.showMessage("Nebula Desk", "Windows Search now shows a search box. If it doesn't update, sign out or restart Explorer.")
         except Exception as e: warning("Couldn't change Windows Search", str(e))
+    def pet_arrived(self):
+        self.bar.companion_out=False; self.bar.absorb(); self.bar.refresh_status()
     # -------------------------------------------------------- providers ---
     def find(self, pid): return next(p for p in self.profiles if p.id == pid)
     def key_for(self, pid):
@@ -1315,6 +1330,7 @@ class Controller(QObject):
         self.status = ""; self.hovering = False; self.box = None
         self.pet_file = settings.ROOT / "companion.json"; self.pet = Companion.load(self.pet_file); self.pet_dialog = None
         self.pet_return_timer=QTimer(self); self.pet_return_timer.setSingleShot(True); self.pet_return_timer.timeout.connect(self.return_pet_now)
+        self.round_id=0; self.round_cancel=threading.Event(); self.round_retried=False; self.round_policy=(False,False,False); self.round_active=False
         self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
         natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
         self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
@@ -1348,7 +1364,7 @@ class Controller(QObject):
         self.fallback_notified = False
         b = self.bridge
         b.result.connect(self.receive); b.progress.connect(self.progress); b.voice_level.connect(self.voice_level); b.voice_state.connect(self.bar.set_listening); b.voice_text.connect(self.voice_text); b.voice_failed.connect(self.voice_failed); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
-        b.apps.connect(self.got_apps); b.acted.connect(self.action_done)
+        b.apps.connect(self.got_apps); b.acted.connect(self.action_done); b.round_event.connect(self.round_event)
         b.update_found.connect(self.update_found); b.update_progress.connect(self.update_progress); b.update_ready.connect(self.update_ready)
         b.voice_dl_progress.connect(self.voice_dl_progress); b.voice_dl_done.connect(self.voice_downloaded)
         self.fast = QTimer(self); self.fast.timeout.connect(self.frame); self.fast.start(16)
@@ -1421,7 +1437,7 @@ class Controller(QObject):
     # ------------------------------------------------------------ loops ---
     def frame(self):
         """16 ms: follow taskbar slides; Esc stops actions."""
-        if self.acting and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
+        if (self.acting or self.bar.retrying) and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
         if self.listening and windows.escape_down(): self.voice_cancel = True; self.voice_stop.set()
         if self.talking and not self.busy and self.speaker.speaking() and windows.escape_down(): self.speaker.stop()
         fg = windows.foreground_raw()
@@ -1490,6 +1506,7 @@ class Controller(QObject):
         """Wake the companion and cancel an old scheduled or in-flight return."""
         self.pet_return_timer.stop()
         c = self.cursor
+        self.bar.companion_out=True; self.bar.refresh_status()
         if c.flight and c.flight.get("home"):
             c.reset_motion(); c.scale=1.0; c.spin=0.0; c.home=False; c.wake(); c.update()
         if c.home or not c.isVisible():
@@ -1513,7 +1530,7 @@ class Controller(QObject):
             return
         if not force and not self.cfg.get("pet_return",True): return
         self.pet_return_timer.stop()
-        self.cursor.pet_mood=""; self.cursor.go_home(self.home,self.bar.absorb)
+        self.cursor.pet_mood=""; self.cursor.go_home(self.home,self.pet_arrived)
     # -------------------------------------------------------- providers ---
     def load_provider(self):
         """Profiles from settings and the active one's key."""
@@ -1643,58 +1660,114 @@ class Controller(QObject):
         if self.busy: return
         self.hidden = not self.hidden
         if self.hidden:
-            self.pet_return_timer.stop(); self.cursor.clear(); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home = True; self.bar.hide(); self.bar.popup.hide()
+            self.pet_return_timer.stop(); self.cursor.clear(); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home = True; self.bar.companion_out=False; self.bar.refresh_status(); self.bar.hide(); self.bar.popup.hide()
             if self.pet_dialog: self.pet_dialog.hide()
         else: self.bar.state = None; self.layout()
 
     # -------------------------------------------------------- AI round ---
     def submit(self, prompt):
-        if self.busy: return
+        if self.busy or self.listening: return
         self.pet_return_timer.stop()
-        if not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return
-        if not self.via_voice: usage.begin()   # a spoken request also counts its transcription
+        local=smalltalk_reply(prompt)
+        if not local and not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return
+        if not self.via_voice: usage.begin()
         self.speaker.stop(); self.talk_mode(self.via_voice); self.via_voice = False
         if self.talking: self.speaker.warm()
-        self.box = None; self.busy = True; self.bar.busy(True); self.cursor.clear(); self.capture_rect = None; self.stop_action.setEnabled(True)
-        self.allow = bool(self.cfg["actions"] and wants_action(prompt))
-        self.target_fg = self.prev_fg
-        if self.cfg["screen"]:
-            self.capturing = True; self.capture_screen = QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen()
-            self.cursor.hide(); self.cursor.home = True; self.cursor.bubble.hide(); self.bar.popup.hide()
-            QTimer.singleShot(180, lambda: self.capture(prompt))
-        else: self.request(prompt, None)
-    def capture(self, prompt):
-        try:
-            s = self.capture_screen; g = s.geometry(); self.capture_rect = (g.x(), g.y(), g.width(), g.height()); self.capture_dpr = s.devicePixelRatio()
-            pix = s.grabWindow(0)
-            if pix.isNull(): raise RuntimeError("Screen capture unavailable")
-            buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not pix.save(buf, "PNG"): raise RuntimeError("Screenshot encoding failed")
-            raw = bytes(buf.data()); buf.close()
-        except Exception as e:
-            self.capturing = False; self.layout(); self.error(str(e)); return
-        self.capturing = False; self.layout(); self.request(prompt, raw)
-    def request(self, prompt, raw):
-        self.pending = prompt
-        self.status = "Thinking…"; self.hovering = False
+        self.round_cancel.set(); self.round_cancel=threading.Event(); self.round_id+=1; self.round_active=True; self.round_retried=False
+        self.pending=prompt; self.steps=[]; self.box=None; self.busy=True; self.bar.busy(True); self.cursor.clear(); self.capture_rect=None; self.stop_action.setEnabled(True)
+        self.round_policy=request_policy(prompt,self.history)
+        self.allow=bool(self.cfg["actions"] and wants_action(prompt)); self.target_fg=self.prev_fg
+        self.capture_screen=QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen()
+        if local:
+            self.allow=False
+            self.receive(Plan((Step(local),)), "Local companion", ""); return
+        self.status="Thinking…"; self.hovering=False
+        screen,_,_=self.round_policy
+        if screen is None and (self.cfg["screen"] or self.cfg["controls"]):
+            token=self.round_id; cancel=self.round_cancel; api=self.api(); hist=tuple(self.history)
+            self.show_thinking()
+            def route():
+                try:
+                    with retry_scope(cancel,lambda wait,n:self.emit_round(token,"retry",(wait,n))):
+                        needed=self.agent.needs_screen(api,prompt,hist)
+                    self.emit_round(token,"route",needed)
+                except RequestCancelled: pass
+                except RateLimited as e: self.emit_round(token,"limit",e.wait)
+                except Exception: self.emit_round(token,"route",False)
+            threading.Thread(target=route,daemon=True).start()
+        else: self.route_ready(bool(screen))
+    def emit_round(self,token,kind,payload):
+        self.bridge.round_event.emit((token,kind,payload))
+    def round_event(self,event):
+        token,kind,payload=event
+        if token!=self.round_id or self.round_cancel.is_set() or not self.round_active or not self.busy: return
+        if kind=="route": self.route_ready(payload)
+        elif kind=="retry": self.retry_state(*payload)
+        elif kind=="progress": self.progress(payload)
+        elif kind=="result":
+            plan,model,note,box=payload; self.box=box
+            # Do not execute stale clicks or keystrokes after a long reset if the
+            # foreground app changed. Answer normally, but ask for a fresh action.
+            if self.round_retried and self.allow and self.target_fg and windows.foreground()!=self.target_fg:
+                from .core import allowed_actions
+                plan=allowed_actions(plan,False); note="The active window changed while waiting. Ask again before I perform actions."
+            self.receive(plan,model,note)
+        elif kind=="limit": self.limited(payload)
+        elif kind=="error": self.error(payload)
+    def retry_state(self,wait,attempt):
+        if wait:
+            self.round_retried=True; self.bar.retrying=True; self.bar.cooldown(wait); self.bar.refresh_status()
+            self.cursor.pet_mood="waiting"; self.cursor.update()
+            self.progress(f"Resting for {fmt_wait(wait)}. I'll resume automatically. Esc cancels.")
+        else:
+            self.bar.retrying=False; self.bar.cool_until=0.0; self.bar.cool_timer.stop(); self.bar.set_placeholder(); self.bar.refresh_status(); self.bar.update()
+            self.cursor.pet_mood=""; self.cursor.update(); self.progress("Awake again — continuing…")
+    def show_thinking(self):
         def thinking():
             if not self.busy or self.steps: return
-            self.hovering = True; self.cursor.set_state("thinking")
-            self.cursor.message(self.status, persistent=True)
-        self.out(lambda: (self.cursor.set_state("thinking"), self.cursor.go(self.hover_point(), thinking)))
-        key = self.api(); hist = tuple(self.history); ocr = self.cfg["ocr"]; allow = self.allow; c = self.cfg
-        fg = self.target_fg; progress = self.bridge.progress.emit
+            self.hovering=True; self.cursor.set_state("thinking"); self.cursor.message(self.status,persistent=True)
+        self.out(lambda:(self.cursor.set_state("thinking"),self.cursor.go(self.hover_point(),thinking)))
+    def route_ready(self,screen):
+        if not self.busy or self.round_cancel.is_set(): return
+        self.round_screen=bool(screen)
+        if screen and self.cfg["screen"]:
+            self.capturing=True
+            self.cursor.clear(); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home=True; self.cursor.bubble.hide(); self.bar.popup.hide()
+            token=self.round_id
+            QTimer.singleShot(180,lambda:self.capture(self.pending) if token==self.round_id and self.busy and not self.round_cancel.is_set() else None)
+        else: self.request(self.pending,None)
+    def capture(self,prompt):
+        try:
+            s=self.capture_screen; g=s.geometry(); self.capture_rect=(g.x(),g.y(),g.width(),g.height()); self.capture_dpr=s.devicePixelRatio()
+            pix=s.grabWindow(0)
+            if pix.isNull(): raise RuntimeError("Screen capture unavailable")
+            buf=QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not pix.save(buf,"PNG"): raise RuntimeError("Screenshot encoding failed")
+            raw=bytes(buf.data()); buf.close()
+        except Exception as e:
+            self.capturing=False; self.layout(); self.error(str(e)); return
+        self.capturing=False; self.layout(); self.request(prompt,raw)
+    def request(self,prompt,raw):
+        self.pending=prompt; self.status="Looking at your screen…" if raw else "Thinking…"; self.hovering=False
+        self.show_thinking()
+        api=self.api(); hist=tuple(self.history); ocr=self.cfg["ocr"]; allow=self.allow
+        _,web,controls=self.round_policy
+        app_context=bool(self.round_screen and controls)
+        use_web=bool(web and self.cfg["web"]); use_controls=bool(app_context and self.cfg["controls"]); learn=bool(app_context and self.cfg["learn"])
+        fg=self.target_fg if app_context else None
+        token=self.round_id; cancel=self.round_cancel
+        def notify(wait,n): self.emit_round(token,"retry",(wait,n))
+        def progress(text): self.emit_round(token,"progress",text)
         def work():
             try:
-                box = Toolbox(key, fg, web=c["web"], controls=c["controls"], learn=c["learn"], progress=progress)
-                img = raw
-                if img is not None and not self.agent.needs_screen(key, prompt, hist):
-                    img = None; progress("Thinking…")   # the screenshot never leaves this PC and is dropped
-                elif img is not None: progress("Looking at your screen…")
-                plan, model, note = self.agent.ask(key, prompt, img, hist, ocr, allow, box); self.box = box; self.bridge.result.emit(plan, model, note)
-            except RateLimited as e: self.bridge.limited.emit(e.wait)
-            except Exception as e: self.bridge.failed.emit(str(e)[:400])
-        threading.Thread(target=work, daemon=True).start()
+                with retry_scope(cancel,notify):
+                    box=Toolbox(api,fg,web=use_web,controls=use_controls,learn=learn,progress=progress) if use_web or use_controls or learn else None
+                    plan,model,note=self.agent.ask(api,prompt,raw,hist,ocr,allow,box)
+                if not cancel.is_set(): self.emit_round(token,"result",(plan,model,note,box))
+            except RequestCancelled: pass
+            except RateLimited as e: self.emit_round(token,"limit",e.wait)
+            except Exception as e: self.emit_round(token,"error",str(e)[:400])
+        threading.Thread(target=work,daemon=True).start()
     def progress(self, text):
         """Tool activity while Nebula researches: shown in its thinking bubble."""
         if not self.busy or self.steps: return
@@ -1702,6 +1775,7 @@ class Controller(QObject):
         if self.hovering: self.cursor.message(text, persistent=True)
     def receive(self, plan, model, note):
         if not self.busy: return   # stopped while waiting
+        self.round_active=False
         self.cursor.clear(); self.last_reply = "\n\n".join(s.text for s in plan.steps); self.last_code = plan.code; self.steps = list(plan.steps)
         if plan.sources: self.last_reply += "\n\nSources:\n" + "\n".join("• " + u for u in plan.sources)
         self.total = len(self.steps); self.clicked = False
@@ -1717,7 +1791,7 @@ class Controller(QObject):
         if not self.busy: return
         if not self.steps:
             if self.box: self.box.commit(); self.box = None   # it worked: keep what Nebula learned
-            if hasattr(self,"pet") and self.cfg.get("pet_mode",True):
+            if hasattr(self,"pet") and self.cfg.get("pet_mode",True) and self.last_model!="Local companion":
                 old=self.pet.level; self.pet.complete(); self.save_pet()
                 if self.pet.level>old: self.tray.showMessage("Companion leveled up!",f"{self.pet.name} is now level {self.pet.level} · {self.pet.stage}")
             self.finish(); self.retreat(); return
@@ -1774,18 +1848,19 @@ class Controller(QObject):
     def abort(self, text="Stopped."):
         self.speaker.stop()
         if not self.busy: return
+        self.round_cancel.set(); self.round_active=False; self.capturing=False
         self.steps = []; self.acting = False; self.say_and_leave(text)
     def finish(self):
-        self.busy = False; self.acting = False; self.bar.busy(False); self.cursor.set_state("idle"); self.stop_action.setEnabled(False)
+        self.round_active=False; self.bar.retrying=False; self.busy = False; self.acting = False; self.bar.busy(False); self.cursor.set_state("idle"); self.stop_action.setEnabled(False)
         self.cursor.pet_mood=""; self.bar.pet_awake=False; self.bar.update()
     def error(self, msg):
         if not self.busy: return
         self.say_and_leave(msg)
     def limited(self, wait):
-        """The provider's rate limit: say so, fly home and rest until it resets."""
+        """Retry budget exhausted (or provider reset is too far away)."""
         if not self.busy: return
         self.bar.cooldown(wait or 60)
-        self.say_and_leave(f"{self.api().name}'s limit is used up, so I'm heading home to rest. Try again in {fmt_wait(wait)}.", badge="Limit")
+        self.say_and_leave(f"{self.api().name} is still rate limited after automatic recovery. Try again in {fmt_wait(wait)}.", badge="Limit")
     def demo(self):
         if self.busy: return
         self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout()
@@ -1879,7 +1954,7 @@ class Controller(QObject):
     def reply_closed(self, _): self.reply_dialog = None
     def quit(self):
         self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop()
-        self.voice_stop.set(); self.pet_return_timer.stop()
+        self.voice_stop.set(); self.pet_return_timer.stop(); self.round_cancel.set()
         if self.pet_dialog: self.pet_dialog.close()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
         if self.voice_key_ok: windows.unregister(self.bar.winId(), windows.HOTKEY_VOICE)

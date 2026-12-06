@@ -109,3 +109,9 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Left-click tray: compact glass popup attached to the tray icon, no title bar or taskbar button; Escape/outside click closes. Right-click still opens the regular menu. Ask and Settings buttons work. Check bottom, top, side taskbars and overflow tray.
 - Face flashes for four seconds on arrival or hover then becomes the sparkle, including when the pointer stays hovering. No continuous polling when idle.
 - On a completed task or care animation, speech disappears, then the pet waits eight seconds and returns. Change stay time to zero and to 20 seconds. Turn Return to taskbar off, verify it stays and Send home works. Begin another prompt during the waiting time or return flight: old return must not hide the new task. Verify Reduce Motion and native Win search.
+
+## v0.11.2 smart companion
+
+- Hi/hello/thanks with screen vision, controls and web enabled: no provider request, screenshot, OCR, app metadata or tool calls. General math question stays text-only; latest-version question can use web. Explicit screen request captures only after routing. Malformed route fails closed.
+- Simulate 429 on a model request, tool call and answer after a tool: countdown, automatic continuation, no repeated completed tool. Press Esc while waiting: no later result or action from the cancelled request. Test retry exhaustion, provider reset and app change during a delayed action plan.
+- Verify slim, pointed pet silhouette at 20/30/100 px. Search icon cycles sleeping (moon), awake (green), thinking (violet), listening (cyan), waiting (amber). Temporary face returns to sparkle without losing status. Native Win search still works.

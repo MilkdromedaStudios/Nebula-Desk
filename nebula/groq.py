@@ -1,7 +1,8 @@
 """API basics shared by the agent and its tools (Groq by default, or whichever
 OpenAI-compatible provider is active), plus a usage meter fed by the
 provider's own rate-limit headers."""
-import threading
+import threading, math
+from contextlib import contextmanager
 from .core import parse_wait, fmt_wait
 BASE="https://api.groq.com/openai/v1"
 active={"name":"Groq"}   # display name of the provider in use, for messages
@@ -11,6 +12,40 @@ class RateLimited(RuntimeError):
     def __init__(self,wait=None):
         self.wait=wait
         super().__init__(active["name"]+" rate limit reached. Try again in "+fmt_wait(wait)+".")
+
+class RequestCancelled(RuntimeError):
+    pass
+
+_retry=threading.local()
+
+@contextmanager
+def retry_scope(cancel, notify, attempts=3):
+    """A worker-local budget. Retry only the exact failed API call, not tools
+    already completed or any desktop action. notify(seconds,attempt); zero
+    means resuming. Event.wait allows immediate cancellation."""
+    previous=getattr(_retry,"state",None)
+    _retry.state=dict(cancel=cancel,notify=notify,remaining=attempts,attempt=0)
+    try: yield
+    finally: _retry.state=previous
+
+def request_with_retry(fn,*args,**kwargs):
+    state=getattr(_retry,"state",None)
+    while True:
+        if state and state["cancel"].is_set(): raise RequestCancelled("Stopped.")
+        response=fn(*args,**kwargs)
+        if state and state["cancel"].is_set(): raise RequestCancelled("Stopped.")
+        if response.status_code!=429 or not state or state["remaining"]<=0: return response
+        try: check(response)
+        except RateLimited as e:
+            state["remaining"]-=1; state["attempt"]+=1
+            wait=e.wait
+            if wait is None or not math.isfinite(wait): wait=60*2**(state["attempt"]-1)
+            # Honor longer server resets, but do not leave a job waiting for days.
+            if wait>86400: raise
+            wait=max(1.0,wait)+.35
+            state["notify"](wait,state["attempt"])
+            if state["cancel"].wait(wait): raise RequestCancelled("Stopped.")
+            state["notify"](0,state["attempt"])
 
 def _int(v):
     try: return int(float(v))

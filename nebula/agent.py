@@ -4,8 +4,8 @@ executes generated code."""
 import base64, io, json, re, time
 import requests
 from PIL import Image
-from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM, today_context
-from .groq import RateLimited, check, api_error
+from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM, today_context, smalltalk_reply, Plan, Step
+from .groq import RateLimited, RequestCancelled, check, api_error, request_with_retry
 from .providers import suggest, as_api
 from . import skills
 
@@ -30,6 +30,7 @@ SYSTEM = """You are Nebula Desk, a friendly desktop guide with its own on-screen
 {"steps":[{"text":"short helpful sentence","element_id":null,"target_id":null,"x":null,"y":null,"action":null,"value":null}],"code":"","language":"","sources":[]}
 Rules:
 - "today" in the request is the real current date. Your training data is older than that, so never assume an earlier year. For anything that may have changed since your training (latest versions, "best" or top-ranked things, benchmarks, news, prices, who holds a role, release dates), use web_search when it is offered; otherwise say your information may be out of date.
+- Answer casual conversation directly. Never inspect an app, use a screenshot, or search the web unless the user's request needs that information. Do not search for details merely because they appear on screen. Never put private screen text into a web query.
 - Up to six steps; keep each text under 200 characters, plain and concrete.
 - Pointing: prefer element_id (like "e12") from inspect_app; else an OCR target_id; else x/y in 0..1000 relative to the screenshot. Use null when there is no target.
 - Actions: only when the request says actions_allowed=true. Otherwise action must be null and you only point and explain. Never act on your own initiative, never "helpfully" do extra steps, and never claim you did something you did not.
@@ -37,7 +38,7 @@ Rules:
 - Use the fewest actions that do exactly what was asked.
 - Never type passwords, payment details or anything the user did not give you. Do not send messages, purchase, delete, or change security settings unless the user explicitly asked for exactly that.
 Tools (only the ones offered):
-- web_search / read_page: look things up when you are unsure, the answer may have changed recently, or you don't know how to operate some software. Every tool call costs the user's limited quota: usually one search is enough, read a page only when the snippets don't answer it, and never call tools for things you already know well. List the URLs you relied on in "sources".
+- web_search / read_page: use only for a user-requested lookup, current facts, or necessary external software instructions. No web calls for greetings, ordinary chat, or screen descriptions. Every tool call costs the user's limited quota: usually one search is enough, read a page only when the snippets don't answer it, and never call tools for things you already know well. List the URLs you relied on in "sources".
 - inspect_app: see the user's current app's controls when you need to point at or operate something and are unsure where it is, or there is no screenshot.
 - learned_skills in the request are your own notes from earlier successes; use them, but check they still fit the current controls.
 - remember: when you had to research or inspect to work out how to do something in an app, save the reusable how-to (menu paths, control names, shortcuts). Never store personal data or document contents.
@@ -54,7 +55,7 @@ class Agent:
         """The provider's models, cached for 10 minutes per server and key."""
         api = as_api(api); t, k, ids = self._models; ident = (api.base, api.key)
         if k == ident and ids and time.monotonic() - t < 600: return ids
-        r = requests.get(api.base + "/models", headers=api.headers(), timeout=(10, 20)); check(r)
+        r = request_with_retry(requests.get, api.base + "/models", headers=api.headers(), timeout=(10, 20)); check(r)
         data = r.json(); data = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
         ids = {str(m.get("id") or m.get("name")) for m in data if isinstance(m, dict) and m.get("active", True) and (m.get("id") or m.get("name"))}
         self._models = (time.monotonic(), ident, ids); return ids
@@ -79,23 +80,24 @@ class Agent:
     def needs_screen(self, api, prompt, history=()):
         """Cheap first pass: does this request need the screenshot at all?
         Obvious screen references skip the call; otherwise a small, fast model
-        decides. Errors fall back to looking, as before."""
+        decides. Errors fail closed; never capture unnecessarily."""
         api = as_api(api)
+        if smalltalk_reply(prompt): return False
         if screen_hint(prompt): return True
         try:
             available = self.models(api)
             model = next((m for m in ROUTER_MODELS if m in available), None) if api.groq else self.pick(api, available, False)[0]
-            if not model: return True
+            if not model: return False
             turns = [dict(user=str(h.get("user", ""))[:200], assistant=str(h.get("assistant", ""))[:200]) for h in list(history)[-2:] if isinstance(h, dict)]
             payload = dict(model=model, temperature=0, messages=[dict(role="system", content=ROUTER_SYSTEM),
                            dict(role="user", content=json.dumps(dict(request=prompt[:1000], previous_turns=turns), ensure_ascii=False))], **self.limit(api, 800))
             if "gpt-oss" in model: payload["reasoning_effort"] = "low"
             if (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
-            r = requests.post(api.base + "/chat/completions", headers=api.headers(), timeout=(5, 15), json=payload)
+            r = request_with_retry(requests.post, api.base + "/chat/completions", headers=api.headers(), timeout=(5, 15), json=payload)
             check(r)
             return parse_route(r.json()["choices"][0]["message"].get("content") or "")
-        except RateLimited: raise
-        except Exception: return True
+        except (RateLimited,RequestCancelled): raise
+        except Exception: return False
 
     STT_MODELS = ("whisper-large-v3-turbo", "whisper-large-v3")
     def transcribe(self, api, wav, language=None):
@@ -106,12 +108,14 @@ class Agent:
         if not model: raise RuntimeError(f"No speech-to-text model is available on your {api.name} account.")
         data = dict(model=model, response_format="json", temperature="0", prompt="Nebula Desk, Windows, Groq.")
         if language: data["language"] = language
-        r = requests.post(api.base + "/audio/transcriptions", headers=api.headers(), timeout=(10, 60),
+        r = request_with_retry(requests.post, api.base + "/audio/transcriptions", headers=api.headers(), timeout=(10, 60),
                           data=data, files={"file": ("speech.wav", wav, "audio/wav")})
         check(r)
         return " ".join(str(r.json().get("text", "")).split())
 
     def ask(self, api, prompt, raw, history, ocr_enabled, allow_actions=False, toolbox=None):
+        local=smalltalk_reply(prompt)
+        if local: return Plan((Step(local),)), "Local companion", ""
         api = as_api(api); headers = api.headers()
         available = self.models(api)
         model, send_image = self.pick(api, available, raw is not None)
@@ -159,7 +163,7 @@ class Agent:
             if "gpt-oss" in model: payload["reasoning_effort"] = "low"
             if specs: payload.update(tools=specs, tool_choice="auto" if rounds < MAX_TOOL_ROUNDS else "none")
             elif json_ok and (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
-            r = requests.post(api.base + "/chat/completions", headers=headers, json=payload, timeout=(10, 90))
+            r = request_with_retry(requests.post, api.base + "/chat/completions", headers=headers, json=payload, timeout=(10, 90))
             if r.status_code in (400, 422) and recoveries < 4:
                 # The model's output was rejected (a malformed tool call, or JSON
                 # cut short): use what it wrote if that's already an answer,
@@ -186,7 +190,7 @@ class Agent:
             check(r)
             msg = r.json()["choices"][0]["message"]
             calls = [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict) and c.get("function")]
-            if calls and rounds < MAX_TOOL_ROUNDS:
+            if calls and toolbox and specs and rounds < MAX_TOOL_ROUNDS:
                 rounds += 1
                 calls = [dict(id=c.get("id", ""), type="function", function=dict(name=c["function"].get("name", ""), arguments=c["function"].get("arguments") or "{}")) for c in calls]
                 messages.append(dict(role="assistant", content=msg.get("content") or "", tool_calls=calls))

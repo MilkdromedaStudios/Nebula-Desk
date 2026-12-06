@@ -15,10 +15,11 @@ def paint_pet(p, rect, mood="happy", blink=False, palette=None, pointing=True):
     if pointing:
         # First vertex is the pointer tip. Rounded cheeks and a tiny tail make
         # the character visually distinct from an ordinary Windows arrow.
-        body=QPainterPath(); body.moveTo(1,1); body.quadTo(0,0,4,1)
-        body.lineTo(23,8); body.quadTo(29,11,27,17)
-        body.quadTo(25,22,20,22); body.lineTo(15,22)
-        body.lineTo(11,27); body.quadTo(8,30,7,25); body.lineTo(1,1)
+        body=QPainterPath(); body.moveTo(1.5,1.5)
+        body.quadTo(.5,.5,3,1.5); body.lineTo(27,15)
+        body.quadTo(29,16.5,26,17.5); body.lineTo(17,19)
+        body.lineTo(12,27); body.quadTo(10.5,29,9.5,26)
+        body.lineTo(1.5,1.5); body.closeSubpath()
     else:
         body=QPainterPath(); body.addRoundedRect(QRectF(2,4,26,23),10,10)
     g=QLinearGradient(1,1,28,27); g.setColorAt(0,QColor(top)); g.setColorAt(1,QColor(bottom))
@@ -26,22 +27,38 @@ def paint_pet(p, rect, mood="happy", blink=False, palette=None, pointing=True):
     p.setBrush(g); p.setPen(QPen(QColor("#f4efff"),1.25,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)); p.drawPath(body)
     # Face: expressive even at 20–30 px. Blink/sleep, curious, focus, joy.
     ink=QColor("#221b42"); p.setPen(QPen(ink,1.45,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap)); p.setBrush(ink)
-    ex=(10.5,18.5) if pointing else (10.5,19.5); ey=13.1 if pointing else 14
-    if blink or mood in ("sleep","happy"):
+    ex=(10.4,15.8) if pointing else (10.5,19.5); ey=12.8 if pointing else 14
+    if blink or mood in ("sleep","happy","waiting"):
         for x in ex:
-            path=QPainterPath(); path.moveTo(x-2,ey+.1); path.quadTo(x,ey+2 if mood=="sleep" else ey-2.6,x+2,ey+.1); p.drawPath(path)
+            path=QPainterPath(); path.moveTo(x-2,ey+.1); path.quadTo(x,ey+2 if mood in ("sleep","waiting") else ey-2.6,x+2,ey+.1); p.drawPath(path)
     else:
         for x in ex: p.drawEllipse(QPointF(x,ey),1.55,2.1 if mood=="curious" else 1.65)
     p.setBrush(Qt.BrushStyle.NoBrush)
+    mx=13.4 if pointing else 15
     if mood=="thinking":
-        p.drawEllipse(QPointF(15,ey+4.8),1.25,1.25)
-    elif mood=="sleep":
-        p.drawLine(QPointF(13,ey+4.8),QPointF(16,ey+4.8))
+        p.drawEllipse(QPointF(mx,ey+4.2),1.15,1.15)
+    elif mood in ("sleep","waiting"):
+        p.drawLine(QPointF(mx-1.5,ey+4.2),QPointF(mx+1.5,ey+4.2))
     else:
-        smile=QPainterPath(); smile.moveTo(12.4,ey+4); smile.quadTo(15,ey+7,17.6,ey+4); p.drawPath(smile)
-    if mood in ("happy","play","feed"):
+        smile=QPainterPath(); smile.moveTo(mx-2,ey+3.5); smile.quadTo(mx,ey+5.8,mx+2,ey+3.5); p.drawPath(smile)
+    if not pointing and mood in ("happy","play","feed"):
         p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255,154,204,185))
         for x in (7.8,21.4): p.drawEllipse(QPointF(x,ey+3),1.7,.9)
+    p.restore()
+
+def paint_status(p,rect,status,face=False,palette=None):
+    """Keep the sparkle silhouette at rest; a small shape/color shows state."""
+    if face:
+        paint_pet(p,rect,"sleep" if status=="sleeping" else "waiting" if status=="waiting" else "thinking" if status=="thinking" else "curious" if status=="listening" else "happy",palette=palette,pointing=False)
+    else:
+        brand.mark(p,rect)
+    c=rect.bottomRight()-QPointF(1,1); radius=max(2.3,rect.width()*.16)
+    colors={"sleeping":"#9295b7","awake":"#69e4b0","thinking":"#b8a0ff","listening":"#68d8ff","waiting":"#f7c76c"}
+    p.save(); p.setPen(QPen(QColor("#20202c"),.8)); p.setBrush(QColor(colors.get(status,"#9295b7"))); p.drawEllipse(c,radius,radius)
+    if status=="sleeping":
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#20202c")); p.drawEllipse(c+QPointF(radius*.55,-radius*.45),radius*.7,radius*.7)
+    elif status=="waiting":
+        p.setPen(QPen(QColor("#443319"),.85,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap)); p.drawLine(c,c+QPointF(0,-radius*.65)); p.drawLine(c,c+QPointF(radius*.52,0))
     p.restore()
 
 class Avatar(QWidget):

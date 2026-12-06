@@ -146,7 +146,7 @@ class ScreenRouting(unittest.TestCase):
             self.assertFalse(screen_hint(p), p)
     def test_parse_route(self):
         self.assertFalse(parse_route('{"screen": false}')); self.assertTrue(parse_route('{"screen": true}'))
-        self.assertTrue(parse_route("not sure")); self.assertTrue(parse_route('{"screen": "no"}'))
+        self.assertFalse(parse_route("not sure")); self.assertFalse(parse_route('{"screen": "no"}'))
     def router(self, *posts):
         a = Agent(); get = mock.patch("nebula.agent.requests.get", return_value=MODELS); post = mock.patch("nebula.agent.requests.post", side_effect=list(posts))
         return a, get, post
@@ -160,9 +160,9 @@ class ScreenRouting(unittest.TestCase):
         a, get, post = self.router()
         with get, post as p: self.assertTrue(a.needs_screen("k", "what's this error on my screen?"))
         p.assert_not_called()
-    def test_router_failure_falls_back_to_looking(self):
+    def test_router_failure_never_captures(self):
         a, get, post = self.router(Resp({}, 500))
-        with get, post: self.assertTrue(a.needs_screen("k", "is it good?"))
+        with get, post: self.assertFalse(a.needs_screen("k", "is it good?"))
         a, get, post = self.router(Resp({}, 429, {"retry-after": "9"}))
         with get, post, self.assertRaises(RateLimited): a.needs_screen("k", "is it good?")
     def test_model_list_is_cached(self):

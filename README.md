@@ -3,7 +3,7 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.11.1 · Windows 10/11 x64
+Milkdromeda Studios · v0.11.2 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screen when you allow it, and can click and type for you, but only when you ask.
 
@@ -98,7 +98,7 @@ Every request includes today's date and time. Nebula knows it's 2026, not the ye
 
 ## Screen vision, only when it's needed
 
-With Screen vision on, Nebula takes the screenshot locally the moment you press Enter. A small, fast model (gpt-oss-20b) then decides whether your request is actually about what's on screen. A question like "What is the best coding agent by benchmark?" is answered without the screenshot: no OCR runs, no image is uploaded, and the faster text model answers. "What's this error?" or "where's the Save button?" uses the screenshot as before. Obvious references to the screen ("on my screen", "this window", "click here") skip the check. If the check fails, Nebula looks at the screen, so nothing breaks.
+With Screen vision on, Nebula first decides whether the request needs the screen, before taking any screenshot. Greetings are answered locally with no provider, web, OCR or app-control calls. General questions do not include the active app's title or screenshot. A small, fast model (gpt-oss-20b) then decides whether your request is actually about what's on screen. A question like "What is the best coding agent by benchmark?" is answered without the screenshot: no OCR runs, no image is uploaded, and the faster text model answers. "What's this error?" or "where's the Save button?" uses the screenshot as before. Obvious references to the screen ("on my screen", "this window", "click here") skip the check. If the check fails, Nebula answers without capturing. Web tools are offered only when a lookup or current information is relevant, never just because the screen contains text.
 
 ## Tools: web search, app controls and learning
 
