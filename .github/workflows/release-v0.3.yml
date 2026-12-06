@@ -1,10 +1,7 @@
 name: Publish Nebula Desk v0.3.0
+# Historical v0.3.0 publish. Manual only, so installer changes for newer
+# versions never republish v0.3.0. New releases use release.yml (tag push).
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/release-v0.3.yml'
-      - 'installer/nebula.iss'
   workflow_dispatch:
 permissions:
   contents: write

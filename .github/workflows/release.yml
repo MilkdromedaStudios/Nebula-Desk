@@ -1,0 +1,94 @@
+name: Release
+# Publishes v<nebula.__version__> when a version bump (or this workflow) lands
+# on main; the release creates the tag on that commit. Skips versions that are
+# already released, so ordinary merges never republish. Re-run by hand with
+# "Run workflow" to rebuild an existing release's files.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'nebula/__init__.py'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: nebula-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: windows-2025
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (python -c "import nebula; print(nebula.__version__)").Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Bad version $v" }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAG=v$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          gh release view "v$v" --repo "${{ github.repository }}" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $global:LASTEXITCODE = 0
+          $skip = $exists -and ("${{ github.event_name }}" -ne 'workflow_dispatch')
+          "skip=$($skip.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($skip) { "v$v is already released; nothing to do." }
+      - if: steps.version.outputs.skip != 'true'
+        run: python -m pip install -r requirements.txt pyinstaller
+      - if: steps.version.outputs.skip != 'true'
+        run: python -m compileall -q main.py nebula
+      - if: steps.version.outputs.skip != 'true'
+        run: python -m unittest discover -s tests -v
+      - if: steps.version.outputs.skip != 'true'
+        run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name NebulaDesk --icon assets/nebula.ico --collect-all rapidocr_onnxruntime --collect-all onnxruntime --collect-all uiautomation --hidden-import keyring.backends.Windows main.py
+      - if: steps.version.outputs.skip != 'true'
+        name: Package installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'dist/NebulaDesk/NebulaDesk.exe')) { throw 'PyInstaller output missing' }
+          Move-Item dist/NebulaDesk payload
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          & $iscc "/DAppVersion=$env:VERSION" 'installer/nebula.iss'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path 'release/NebulaDesk-Setup-x64.exe')) { throw 'Installer compilation failed' }
+          Compress-Archive -Path payload/* -DestinationPath release/NebulaDesk-Portable-x64.zip -CompressionLevel Optimal -Force
+          Get-ChildItem release -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Out-File -FilePath release/SHA256SUMS.txt -Append -Encoding ascii
+          }
+      - if: steps.version.outputs.skip != 'true'
+        name: Publish GitHub release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = @'
+          ## Nebula Desk v0.4.0
+          
+          - **Redesigned UI.** A new app icon, a new animated cursor, and a compact Windows 11-style look with switches and grouped settings.
+          - **Smart search bar.** Nebula sits exactly on the taskbar's Search box and matches its theme. It hides and reappears with an auto-hiding taskbar. Typing ranks apps, Settings pages, maths, Windows search, web search and Ask Nebula.
+          - **Click and type, only when asked.** For prompts like "click Save" or "open Notepad and type hi", Nebula acts, up to 6 times per request. It puts your mouse back after each click and never uses the Windows key. Esc, moving the mouse, or Tray → Stop ends it. Questions only get pointing.
+          
+          **Downloads (Windows 10/11 x64):** `NebulaDesk-Setup-x64.exe` installs for the current user only, with an optional desktop shortcut and start-on-sign-in. `NebulaDesk-Portable-x64.zip` needs no install: extract it and run `NebulaDesk.exe`.
+          
+          The automated tests pass on Windows CI. Clicking, typing and taskbar placement still need hands-on checks on real machines (see QA.md). The installer is unsigned, so SmartScreen may warn you before it runs.
+          '@
+          gh release view $env:TAG --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create $env:TAG release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --target "${{ github.sha }}" --title "Nebula Desk v$env:VERSION" --notes "$notes" --prerelease --repo "${{ github.repository }}"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Release publishing failed' }
