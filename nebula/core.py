@@ -597,3 +597,18 @@ def today_context(now=None):
     now=now or dt.datetime.now().astimezone()
     tz=now.tzname() or (_t.tzname[0] if _t.tzname else "")
     return dict(date=f"{now:%A} {now.day} {now:%B %Y}",time=f"{now:%H:%M}",timezone=tz,year=now.year)
+
+# ------------------------------------------------------------ voice reply ---
+
+def speakable(text,limit=600):
+    """Text as it should be read aloud: no URLs, markdown, code or ids."""
+    t=re.sub(r"```.*?```"," ",str(text),flags=re.S)
+    t=re.sub(r"https?://\S+|www\.\S+"," ",t)
+    t=re.sub(r"`([^`]*)`",r"\1",t)
+    t=re.sub(r"[*_#>|~]+"," ",t)
+    t=re.sub(r"\be\d+\b"," ",t)
+    t=t.replace("→"," then ").replace("•"," ").replace("…","...")
+    t=re.sub(r"\(\s*\)|\[\s*\]","",t)
+    t=" ".join(t.split()); t=re.sub(r"\s+([.,;:!?])",r"\1",t)
+    if len(t)>limit: t=t[:limit].rsplit(" ",1)[0]+"..."
+    return t

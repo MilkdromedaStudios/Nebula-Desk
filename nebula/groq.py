@@ -1,4 +1,6 @@
-"""Groq API basics shared by the agent and its tools."""
+"""Groq API basics shared by the agent and its tools, plus a usage meter fed
+by Groq's own rate-limit headers."""
+import threading
 from .core import parse_wait, fmt_wait
 BASE="https://api.groq.com/openai/v1"
 
@@ -8,7 +10,41 @@ class RateLimited(RuntimeError):
         self.wait=wait
         super().__init__("Groq rate limit reached. Try again in "+fmt_wait(wait)+".")
 
+def _int(v):
+    try: return int(float(v))
+    except (TypeError,ValueError): return None
+
+class Usage:
+    """Requests and tokens per answer, and what Groq says is left
+    (x-ratelimit-*: requests per day, tokens per minute) per model."""
+    def __init__(self): self.lock=threading.Lock(); self.models={}; self.begin()
+    def begin(self):
+        with self.lock: self.requests=0; self.tokens=0
+    def record(self,r):
+        h=getattr(r,"headers",None) or {}
+        try: data=r.json() if r.ok else {}
+        except Exception: data={}
+        model=data.get("model") if isinstance(data,dict) else None
+        used=(data.get("usage") or {}).get("total_tokens") if isinstance(data,dict) else None
+        counted=isinstance(data,dict) and ("choices" in data or "text" in data) or getattr(r,"status_code",0)==429   # not /models
+        with self.lock:
+            if counted: self.requests+=1; self.tokens+=_int(used) or 0
+            limits={k:_int(h.get("x-ratelimit-"+k)) for k in ("limit-requests","remaining-requests","limit-tokens","remaining-tokens")}
+            if model and any(v is not None for v in limits.values()): self.models[model]=limits
+    def summary(self):
+        with self.lock: r,t=self.requests,self.tokens
+        if not r: return ""
+        return f"Groq: {r} request{'s' if r!=1 else ''}"+(f" · {t:,} tokens" if t else "")
+    def left(self,model):
+        """'812 of 1,000 requests left today' for a model, if Groq told us."""
+        m=self.models.get(model) or {}
+        if m.get("remaining-requests") is None or not m.get("limit-requests"): return ""
+        return f"{m['remaining-requests']:,} of {m['limit-requests']:,} requests left today"
+
+usage=Usage()
+
 def check(r):
+    usage.record(r)
     if r.status_code==401: raise RuntimeError("Groq rejected your API key. Open Settings.")
     if r.status_code==429:
         h=r.headers
