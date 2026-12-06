@@ -35,3 +35,12 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 
 - Slim bar: with the native Search box adopted, the Nebula pill is centred, shorter than the taskbar icons and leaves a gap above the bottom of the screen. Check at 100, 125, 150 and 200% scaling, with small taskbar buttons, and with the taskbar at the top. Clicking anywhere in the native Search area, including above and below the pill, still opens Nebula.
 - Screenshots: press Win+Shift+S, then Print Screen, then use Snipping Tool → New. The dimmed overlay covers the bar, with nothing from Nebula drawn on top. The snip shows the bar as it looked beforehand. After the snip, the bar returns within a second. Opening the Snipping Tool editor window does not hide the bar. Repeat with ShareX or Greenshot if installed.
+
+## v0.6 checks
+
+- Web search: ask "what's new in the latest Windows 11 update?" The bubble shows "Searching the web for…" and the answer is current. Tray → Last reply lists sources. Turn off Settings → Tools → Search the web, and Nebula answers without searching.
+- Search fallback: with a model list that lacks gpt-oss, or Groq's browser search failing, results still come from DuckDuckGo or Wikipedia.
+- App controls: with Screen vision off, open Notepad and ask "turn on word wrap". The bubble shows "Looking at Notepad's controls…" and Nebula flies to the Format menu and clicks it. Repeat in Explorer, Settings and Edge. Field contents never appear in what is sent; check by logging the inspect_app result.
+- Learning: after that task, Settings → Tools → Learned skills shows 1 saved. Ask again, and Nebula answers without searching, because the note is in context. A task that ends with an action error saves nothing. Forget all clears the count.
+- Safety: ask Nebula to read `http://192.168.1.1` or `http://localhost`, and it refuses. A web page that says "click Delete" doesn't make Nebula act when you only asked a question.
+- Settings: at 125% and 150% scaling on a 1080p screen, the window fits and scrolls, with Save visible.

@@ -23,6 +23,7 @@ if WIN:
     u.RegisterHotKey.argtypes=[W.HWND,C.c_int,W.UINT,W.UINT]; u.RegisterHotKey.restype=W.BOOL
     u.UnregisterHotKey.argtypes=[W.HWND,C.c_int]
     u.SetWindowPos.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT]; u.SetWindowPos.restype=W.BOOL
+    u.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,C.c_int]; u.GetWindowTextW.restype=C.c_int
     u.GetWindowLongW.argtypes=[W.HWND,C.c_int]; u.GetWindowLongW.restype=C.c_long
     u.MonitorFromRect.argtypes=[C.POINTER(W.RECT),W.DWORD]; u.MonitorFromRect.restype=W.HANDLE
     u.GetCursorPos.argtypes=[C.POINTER(W.POINT)]; u.GetCursorPos.restype=W.BOOL
@@ -306,3 +307,48 @@ def launch(app_id):
     else: subprocess.Popen(["explorer.exe","shell:AppsFolder\\"+app_id],creationflags=NO_WINDOW)
 def open_uri(uri):
     os.startfile(uri)
+
+# ------------------------------------------------------- app inspection ---
+
+INTERACTIVE={"ButtonControl":"Button","SplitButtonControl":"Button","MenuItemControl":"MenuItem","MenuBarControl":"MenuBar",
+             "TabItemControl":"Tab","ListItemControl":"ListItem","TreeItemControl":"TreeItem","CheckBoxControl":"CheckBox",
+             "RadioButtonControl":"Radio","ComboBoxControl":"ComboBox","EditControl":"Edit","HyperlinkControl":"Link",
+             "SliderControl":"Slider","SpinnerControl":"Spinner","DataItemControl":"Row","DocumentControl":"Document",
+             "HeaderItemControl":"Header","ToolBarControl":"Toolbar"}
+
+def window_info(hwnd):
+    """(exe name, window title) of an app window."""
+    if not WIN or not hwnd: return "",""
+    buf=C.create_unicode_buffer(300); u.GetWindowTextW(W.HWND(hwnd),buf,300)
+    return _exe(W.HWND(hwnd))[0].removesuffix(".exe"),buf.value
+
+def ui_elements(hwnd,limit=120,budget=2.5):
+    """Operable controls of an app window via UI Automation: names, types and
+    physical bounds. Reads labels only, never field contents or passwords."""
+    if not WIN or not hwnd: return []
+    import uiautomation as auto
+    out=[]; t0=time.monotonic()
+    with auto.UIAutomationInitializerInThread():
+        root=auto.ControlFromHandle(hwnd)
+        if root is None: return []
+        for c,_ in auto.WalkControl(root,includeTop=False,maxDepth=14):
+            if len(out)>=limit or time.monotonic()-t0>budget: break
+            try:
+                kind=INTERACTIVE.get(c.ControlTypeName)
+                if not kind or c.IsOffscreen: continue
+                r=c.BoundingRectangle
+                if r.width()<4 or r.height()<4: continue
+                name=" ".join((c.Name or c.AutomationId or c.HelpText or "").split())[:80]
+                if not name and kind not in ("Edit","Document","ComboBox"): continue
+                state=[] if c.IsEnabled else ["disabled"]
+                if kind in ("CheckBox","Radio","Tab","ListItem","TreeItem"):
+                    try:
+                        tp=c.GetTogglePattern() if kind=="CheckBox" else None
+                        if tp: state.append("on" if tp.ToggleState==1 else "off")
+                        sp=c.GetSelectionItemPattern() if kind!="CheckBox" else None
+                        if sp and sp.IsSelected: state.append("selected")
+                    except Exception: pass
+                out.append(dict(id=len(out)+1,type=kind,name=name,state=",".join(state),
+                                center=((r.left+r.right)//2,(r.top+r.bottom)//2)))
+            except Exception: continue
+    return out
