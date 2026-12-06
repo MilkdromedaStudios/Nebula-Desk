@@ -6,7 +6,7 @@ from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRe
                            QDesktopServices, QFontDatabase, QPainterPath, QLinearGradient, QRadialGradient)
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
-                               QFileIconProvider, QScrollArea, QFrame)
+                               QFileIconProvider, QScrollArea, QFrame, QAbstractButton)
 from . import settings, windows, brand, updater, skills, __version__
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
@@ -33,6 +33,10 @@ class Bridge(QObject):
     update_progress = Signal(int)
     update_ready = Signal(str)
     progress = Signal(str)
+    voice_level = Signal(float)
+    voice_state = Signal(str)
+    voice_text = Signal(str)
+    voice_failed = Signal(str)
 
 
 def overlay(w):
@@ -423,6 +427,48 @@ class Results(QWidget):
         super().changeEvent(e)
 
 
+LANGUAGES = (("", "Auto-detect"), ("en", "English"), ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"), ("it", "Italiano"),
+             ("pt", "Português"), ("nl", "Nederlands"), ("ru", "Русский"), ("zh", "中文"), ("ja", "日本語"), ("ko", "한국어"),
+             ("hi", "हिन्दी"), ("ar", "العربية"), ("tr", "Türkçe"), ("pl", "Polski"), ("vi", "Tiếng Việt"), ("id", "Bahasa Indonesia"))
+
+
+class MicButton(QAbstractButton):
+    """Microphone in the search bar: idle glyph, live level halo while
+    listening, spinner while transcribing."""
+    def __init__(self, parent):
+        super().__init__(parent); self.state = "idle"; self.level = 0.0; self.dark = True; self.phase = 0.0
+        self.setCursor(Qt.CursorShape.PointingHandCursor); self.setToolTip("Talk to Nebula (Ctrl+Alt+V)"); self.setAccessibleName("Talk to Nebula")
+        self.spin = QTimer(self); self.spin.setInterval(16); self.spin.timeout.connect(self.step)
+    def set_state(self, state, level=None):
+        self.state = state
+        if level is not None: self.level = self.level * .5 + level * .5
+        if state == "idle": self.level = 0.0; self.spin.stop()
+        elif not self.spin.isActive(): self.spin.start()
+        self.update()
+    def step(self): self.phase = (self.phase + .016) % 1.0; self.level *= .94; self.update()
+    def enterEvent(self, e): self.update()
+    def leaveEvent(self, e): self.update()
+    def paintEvent(self, e):
+        p = QPainter(self); p.setRenderHint(AA); r = QRectF(self.rect()); c = r.center(); rad = min(r.width(), r.height()) / 2 - 1
+        fg = QColor("#e8e8ee") if self.dark else QColor("#3b3b45")
+        if self.state == "listening":
+            halo = QColor(139, 92, 246, int(70 + 120 * self.level)); p.setPen(Qt.PenStyle.NoPen); p.setBrush(halo)
+            p.drawEllipse(c, rad * (.78 + .22 * self.level), rad * (.78 + .22 * self.level))
+            g = QLinearGradient(r.topLeft(), r.bottomRight()); g.setColorAt(0, QColor(brand.VIOLET)); g.setColorAt(1, QColor(brand.CYAN))
+            p.setBrush(g); p.drawEllipse(c, rad * .72, rad * .72); fg = QColor("#ffffff")
+        elif self.underMouse():
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255, 255, 255, 26) if self.dark else QColor(0, 0, 0, 18)); p.drawEllipse(c, rad, rad)
+        if self.state == "transcribing":
+            pen = QPen(QColor(brand.LILAC), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap); p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(c.x() - rad * .8, c.y() - rad * .8, rad * 1.6, rad * 1.6), int(-self.phase * 5760), 90 * 16)
+        s = rad * .62   # mic glyph: capsule, cradle, stem
+        p.setPen(QPen(fg, max(1.3, s * .17), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)); p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(c.x() - s * .32, c.y() - s * .78, s * .64, s * 1.05), s * .32, s * .32)
+        p.drawArc(QRectF(c.x() - s * .58, c.y() - s * .55, s * 1.16, s * 1.05), 180 * 16, 180 * 16)
+        p.drawLine(QPointF(c.x(), c.y() + s * .5), QPointF(c.x(), c.y() + s * .8))
+        p.end()
+
+
 class SearchBar(QWidget):
     """Nebula adopts the native taskbar Search box in place: it tracks its exact
     bounds (including auto-hide slides), matches the taskbar theme and turns it
@@ -447,7 +493,8 @@ class SearchBar(QWidget):
         self.popup.set_compact(False); self.chip = ""
         self.glow = 0.0; self.glow_timer = QTimer(self); self.glow_timer.setInterval(16); self.glow_timer.timeout.connect(self.glow_step)
         self.cool_until = 0.0; self.cool_timer = QTimer(self); self.cool_timer.setInterval(1000); self.cool_timer.timeout.connect(self.cool_step)
-        self.is_busy = False
+        self.is_busy = False; self.listening = ""
+        self.mic = MicButton(self); self.mic.setVisible(bool(cfg.get("voice", True)))
         self.apply_theme(); self.resize(cfg["width"], 32)
 
     # ---------------------------------------------------------- look ---
@@ -459,6 +506,19 @@ class SearchBar(QWidget):
         self.update()
     def set_theme(self, dark):
         if dark != self.dark: self.dark = dark; self.apply_theme()
+        self.mic.dark = self.dark
+    def mic_space(self):
+        return self.mic.width() + 8 if not self.mic.isHidden() else 0
+    def resizeEvent(self, e):
+        super().resizeEvent(e); self.place_mic()
+    def place_mic(self):
+        show = bool(self.cfg.get("voice", True)) and not self.compact and self.width() >= 160
+        pill = self.pill(); size = int(max(18, min(28, pill.height() - 6)))
+        self.mic.setGeometry(int(pill.right() - size - 5), int(pill.center().y() - size / 2), size, size); self.mic.setVisible(show)
+        self.update_chip()
+    def set_listening(self, state, level=None):
+        """'' | 'listening' | 'transcribing' — shown on the mic and in the placeholder."""
+        self.listening = state; self.mic.set_state(state or "idle", level); self.set_placeholder()
     def paintEvent(self, event):
         p = QPainter(self); p.setRenderHint(AA); r = QRectF(self.rect())
         # Alpha-1 base: invisible, but every pixel still catches clicks so the
@@ -492,7 +552,7 @@ class SearchBar(QWidget):
         if self.chip:
             f = QFont(QApplication.font()); f.setPixelSize(11); f.setWeight(QFont.Weight.DemiBold); p.setFont(f)
             w = QFontMetrics(f).horizontalAdvance(self.chip) + 14
-            box = QRectF(r.right() - w - 8, r.center().y() - 8, w, 16)
+            box = QRectF(r.right() - w - 8 - self.mic_space(), r.center().y() - 8, w, 16)
             p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(139, 92, 246, 60 if self.dark else 40)); p.drawRoundedRect(box, 8, 8)
             p.setPen(QColor(brand.LILAC if self.dark else "#5b21b6")); p.drawText(box, Qt.AlignmentFlag.AlignCenter, self.chip)
         p.end()
@@ -536,7 +596,9 @@ class SearchBar(QWidget):
         self.set_placeholder()
     def set_placeholder(self):
         left = self.cool_until - time.monotonic()
-        text = ("Nebula is thinking…" if self.is_busy else
+        text = ("Listening… pause or click to finish" if self.listening == "listening" else
+                "Transcribing…" if self.listening == "transcribing" else
+                "Nebula is thinking…" if self.is_busy else
                 f"Groq limit reached · resets in {fmt_wait(left)}" if left > 0 else "Search or ask Nebula")
         for ent in (self.entry, self.popup_entry): ent.setPlaceholderText(text)
     def update_chip(self):
@@ -545,7 +607,7 @@ class SearchBar(QWidget):
         self.chip = ({"ask": "Ask", "app": "Open", "setting": "Settings", "calc": "=", "web": "Web", "windows": "Search"}
                      .get(top.kind if top else classify(q), "Ask")) if q and self.width() > 200 and not self.compact else ""
         w = QFontMetrics(QApplication.font()).horizontalAdvance(self.chip) + 30 if self.chip else 10
-        self.layout().setContentsMargins(34, 0, w, 0); self.update()
+        self.layout().setContentsMargins(34, 0, w + self.mic_space(), 0); self.update()
     def enterEvent(self, e): self.hover = True; self.update()
     def leaveEvent(self, e): self.hover = False; self.update()
 
@@ -638,7 +700,7 @@ class SearchBar(QWidget):
         elif self.popup.current(): self.choose(self.popup.current())
     def set_compact(self, value):
         if self.compact == value: return
-        self.compact = value; self.entry.setVisible(not value); self.popup.set_compact(value)
+        self.compact = value; self.entry.setVisible(not value); self.popup.set_compact(value); self.place_mic()
         self.setCursor(Qt.CursorShape.PointingHandCursor if value else Qt.CursorShape.IBeamCursor)
         self.setToolTip("Ask Nebula" if value else ""); self.update()
     def busy(self, yes):
@@ -710,13 +772,13 @@ class SearchBar(QWidget):
 
 
 class Hotkey(QAbstractNativeEventFilter):
-    def __init__(self, callback): super().__init__(); self.callback = callback
+    def __init__(self, callbacks): super().__init__(); self.callbacks = callbacks   # {hotkey id: callable}
     def nativeEventFilter(self, eventType, message):
         if sys.platform == "win32":
             from ctypes import wintypes
             m = wintypes.MSG.from_address(int(message))
-            if m.message == 0x0312 and m.wParam == 0x4E42:
-                QTimer.singleShot(0, self.callback); return True, 0
+            if m.message == 0x0312 and m.wParam in self.callbacks:
+                QTimer.singleShot(0, self.callbacks[m.wParam]); return True, 0
         return False, 0
 
 
@@ -758,6 +820,16 @@ class Preferences(GlassDialog):
         self.forget_btn = QPushButton("Forget all"); self.forget_btn.setObjectName("ghost"); self.forget_btn.clicked.connect(self.forget_skills)
         self.skill_row = setting_row("Learned skills", self.skills_note(), self.forget_btn); s.addWidget(self.skill_row)
         self.forget_btn.setEnabled(skills.count() > 0)
+        s = section("Voice")
+        self.voice = Toggle(c["voice"]); s.addWidget(setting_row("Talk to Nebula",
+            "Click the mic in the search bar or press Ctrl+Alt+V. Nebula listens only then, and stops when you pause.", self.voice))
+        s.addWidget(divider())
+        self.voice_send = Toggle(c["voice_send"]); s.addWidget(setting_row("Send when I stop talking", "Off: your words wait in the search bar so you can edit them first.", self.voice_send))
+        s.addWidget(divider())
+        self.voice_lang = QComboBox(); self.voice_lang.setFixedWidth(160)
+        for code, name in LANGUAGES: self.voice_lang.addItem(name, code)
+        self.voice_lang.setCurrentIndex(max(0, self.voice_lang.findData(c["voice_lang"])))
+        s.addWidget(setting_row("Language", "Auto-detect works for most people; picking yours is a little faster and more accurate.", self.voice_lang))
         s = section("Cursor")
         self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("Nebula pointer (default)")
         pick = QPushButton("Browse"); pick.clicked.connect(self.pick); reset = QPushButton("Reset"); reset.setObjectName("ghost"); reset.clicked.connect(self.skin.clear)
@@ -829,10 +901,11 @@ class Preferences(GlassDialog):
             c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(),
                      size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
-                     web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked())
+                     web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked(),
+                     voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "")
             settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
-        self.app.cfg.update(c); self.app.key = self.key.text().strip(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.accept()
+        self.app.cfg.update(c); self.app.key = self.key.text().strip(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
 
 
 # ============================================================ controller ===
@@ -844,15 +917,17 @@ class Controller(QObject):
         self.steps = []; self.total = 0; self.history = []; self.last_reply = ""; self.last_code = ""; self.capture_rect = None; self.capture_dpr = 1.0
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
         self.status = ""; self.hovering = False; self.box = None
+        self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
         self.update = None; self.updating = False; self.notified_version = ""
         try: self.cursor = Cursor(self.cfg)
         except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
         self.cursor.home = True   # Nebula starts tucked into the search bar
-        self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result)
+        self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result); self.bar.mic.clicked.connect(self.voice)
         self.bar.reposition()
         self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip(f"Nebula Desk {__version__}")
         m = self.menu = QMenu(); m.setWindowFlag(F.FramelessWindowHint, True); m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(STYLE)
         m.addAction("Ask Nebula\tCtrl+Alt+Space", self.focus_input)
+        m.addAction("Talk to Nebula\tCtrl+Alt+V", self.voice)
         self.stop_action = m.addAction("Stop\tEsc", self.abort); self.stop_action.setEnabled(False)
         m.addSeparator()
         self.vision = m.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.triggered.connect(self.toggle_vision)
@@ -868,7 +943,7 @@ class Controller(QObject):
         self.tray.show(); self.sync_menu()
         self.fallback_notified = False
         b = self.bridge
-        b.result.connect(self.receive); b.progress.connect(self.progress); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
+        b.result.connect(self.receive); b.progress.connect(self.progress); b.voice_level.connect(self.voice_level); b.voice_state.connect(self.bar.set_listening); b.voice_text.connect(self.voice_text); b.voice_failed.connect(self.voice_failed); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
         b.apps.connect(self.got_apps); b.acted.connect(self.action_done)
         b.update_found.connect(self.update_found); b.update_progress.connect(self.update_progress); b.update_ready.connect(self.update_ready)
         self.fast = QTimer(self); self.fast.timeout.connect(self.frame); self.fast.start(16)
@@ -877,7 +952,9 @@ class Controller(QObject):
         self.index_timer = QTimer(self); self.index_timer.timeout.connect(self.index_apps); self.index_timer.start(15 * 60 * 1000); self.index_apps()
         self.update_timer = QTimer(self); self.update_timer.timeout.connect(self.check_updates); self.update_timer.start(6 * 3600 * 1000)
         QTimer.singleShot(20000, self.check_updates)
-        self.hotkey = Hotkey(self.focus_input); qt.installNativeEventFilter(self.hotkey); self.hotkey_ok = windows.register(self.bar.winId()) if windows.WIN else False
+        self.hotkey = Hotkey({windows.HOTKEY_ASK: self.focus_input, windows.HOTKEY_VOICE: self.voice}); qt.installNativeEventFilter(self.hotkey)
+        self.hotkey_ok = windows.register(self.bar.winId()) if windows.WIN else False
+        self.voice_key_ok = windows.register(self.bar.winId(), windows.HOTKEY_VOICE, 0x56) if windows.WIN else False
         if not self.key: QTimer.singleShot(400, lambda: self.tray.showMessage("Welcome to Nebula Desk", "Right-click the tray icon → Settings to add your Groq API key. It's saved securely on this PC.", brand.app_icon()))
     def sync_menu(self):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
@@ -888,6 +965,7 @@ class Controller(QObject):
     def frame(self):
         """16 ms: follow taskbar slides; Esc stops actions."""
         if self.acting and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
+        if self.listening and windows.escape_down(): self.voice_cancel = True; self.voice_stop.set()
         fg = windows.foreground_raw()
         if fg != self.last_fg: self.last_fg = fg; self.check_shell()   # react to Start or a snip within a frame
         if self.hidden or self.capturing or self.shell_open: return
@@ -966,6 +1044,49 @@ class Controller(QObject):
         if self.capturing: return
         if self.hidden: self.hidden = False; self.bar.state = None
         self.bar.reposition(); self.bar.focus_input()
+    # ------------------------------------------------------------ voice ---
+    def voice(self):
+        """Click the mic (or Ctrl+Alt+V) to talk; click again, pause, or Esc to
+        finish. Audio is recorded only while listening and sent to Groq Whisper."""
+        if self.listening: self.voice_stop.set(); return   # second press: finish now
+        if self.busy or self.capturing: return
+        if not self.cfg.get("voice", True): self.toast("Voice input is off. Turn it on in Settings → Voice."); return
+        if not self.key: self.open_settings(); return
+        if self.hidden: self.hidden = False; self.bar.state = None; self.layout()
+        self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.bar.set_listening("listening")
+        key = self.key; lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop
+        def work():
+            from .core import VoiceGate, pcm_rms, wav_bytes
+            mic = None; gate = VoiceGate(); pcm = bytearray()
+            try:
+                mic = windows.Microphone(); mic.start()
+                state = "waiting"
+                while not stop.is_set() and state not in ("done", "silent"):
+                    for chunk in mic.read():
+                        pcm += chunk; rms = pcm_rms(chunk); state = gate.feed(rms, len(chunk) / 32000)
+                        b.voice_level.emit(gate.level(rms))
+                    time.sleep(.03)
+                mic.stop(); mic = None
+                if self.voice_cancel: b.voice_text.emit(""); return
+                if not gate.spoke and state == "silent":
+                    b.voice_failed.emit("I didn't hear anything. Check your microphone, or Settings → Privacy & security → Microphone."); return
+                if len(pcm) < 16000: b.voice_text.emit(""); return   # under half a second: treat as cancelled
+                b.voice_state.emit("transcribing")
+                b.voice_text.emit(self.agent.transcribe(key, wav_bytes(bytes(pcm)), lang))
+            except RateLimited as e: b.voice_failed.emit(f"Groq's free limit is used up. Try again in {fmt_wait(e.wait)}.")
+            except Exception as e: b.voice_failed.emit(str(e)[:300] or "Voice input failed.")
+            finally:
+                if mic: mic.stop()
+        threading.Thread(target=work, daemon=True).start()
+    def voice_level(self, level):
+        if self.listening and self.bar.listening == "listening": self.bar.mic.set_state("listening", level)
+    def voice_text(self, text):
+        self.listening = False; self.bar.set_listening("")
+        if not text: return
+        self.bar.reposition(); self.bar.focus_input(); self.bar.entry.setText(text)
+        if self.cfg.get("voice_send", True): QTimer.singleShot(150, self.bar.submit)   # same routing as typing + Enter
+    def voice_failed(self, msg):
+        self.listening = False; self.bar.set_listening(""); self.toast(msg, hold=3600)
     def run_result(self, r):
         try:
             if r.kind == "app": windows.launch(r.payload); self.toast(f"Opening {r.title}")
@@ -976,10 +1097,10 @@ class Controller(QObject):
                 self.bar.entry.clearFocus(); self.bar.popup.hide()
                 threading.Thread(target=windows.open_native_search, args=(r.payload,), daemon=True).start()
         except Exception as e: self.toast(f"Couldn't open that: {e}")
-    def toast(self, text):
+    def toast(self, text, hold=1500):
         if self.busy or self.hidden: return
         self.cursor.clear()
-        self.out(lambda: self.cursor.go(self.hover_point(), lambda: self.cursor.message(text, self.retreat, hold=1500)))
+        self.out(lambda: self.cursor.go(self.hover_point(), lambda: self.cursor.message(text, self.retreat, hold=hold)))
     def open_settings(self):
         if self.busy: return
         if self.dialog: self.dialog.raise_(); self.dialog.activateWindow(); return
@@ -1200,5 +1321,7 @@ class Controller(QObject):
     def reply_closed(self, _): self.reply_dialog = None
     def quit(self):
         self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop()
+        self.voice_stop.set()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
+        if self.voice_key_ok: windows.unregister(self.bar.winId(), windows.HOTKEY_VOICE)
         self.cursor.clear(); self.cursor.bubble.close(); self.cursor.close(); self.bar.popup.close(); self.bar.close(); self.tray.hide(); self.qt.quit()
