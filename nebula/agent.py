@@ -1,10 +1,12 @@
-"""Groq reasoning with tools (web search, page reading, app inspection, learned
-skills) and local OCR. Never executes generated code."""
+"""Reasoning with tools (web search, page reading, app inspection, learned
+skills) and local OCR, on Groq or any OpenAI-compatible provider. Never
+executes generated code."""
 import base64, io, json, re, time
 import requests
 from PIL import Image
 from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM, today_context
-from .groq import BASE, RateLimited, check
+from .groq import RateLimited, check
+from .providers import suggest, as_api
 from . import skills
 
 MAX_TOOL_ROUNDS = 3     # model turns that may call tools before it must answer
@@ -30,54 +32,76 @@ Tools (only the ones offered):
 
 
 class Agent:
-    def __init__(self): self.ocr = None; self._models = (0.0, "", set())
+    def __init__(self): self.ocr = None; self._models = (0.0, None, set()); self.no_vision = set(); self.no_tools = set(); self.no_json = set()
 
     check = staticmethod(check)   # kept for callers/tests
 
-    def models(self, key):
-        """Groq's active models, cached for 10 minutes per key."""
-        t, k, ids = self._models
-        if k == key and ids and time.monotonic() - t < 600: return ids
-        r = requests.get(BASE + "/models", headers={"Authorization": "Bearer " + key}, timeout=(10, 20)); check(r)
-        ids = {m["id"] for m in r.json()["data"] if m.get("active", True)}
-        self._models = (time.monotonic(), key, ids); return ids
+    def models(self, api):
+        """The provider's models, cached for 10 minutes per server and key."""
+        api = as_api(api); t, k, ids = self._models; ident = (api.base, api.key)
+        if k == ident and ids and time.monotonic() - t < 600: return ids
+        r = requests.get(api.base + "/models", headers=api.headers(), timeout=(10, 20)); check(r)
+        data = r.json(); data = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
+        ids = {str(m.get("id") or m.get("name")) for m in data if isinstance(m, dict) and m.get("active", True) and (m.get("id") or m.get("name"))}
+        self._models = (time.monotonic(), ident, ids); return ids
 
-    def needs_screen(self, key, prompt, history=()):
+    def pick(self, api, available, vision):
+        """(model, send_image) for this request, honouring the profile's choices."""
+        prof = api.profile
+        if api.groq and not prof.model:
+            model = choose_model(available, vision)
+            return model, bool(vision and model == choose_model(available, True))
+        text = prof.model or suggest(prof, available)
+        if not text:
+            raise RuntimeError(f"Choose a model for {api.name} in Settings → AI provider.")
+        if not vision or prof.vision == "none": return text, False
+        model = prof.vision or text
+        return model, (api.base, model) not in self.no_vision
+
+    @staticmethod
+    def limit(api, n):
+        return {api.profile.kind.max_param: n}
+
+    def needs_screen(self, api, prompt, history=()):
         """Cheap first pass: does this request need the screenshot at all?
         Obvious screen references skip the call; otherwise a small, fast model
         decides. Errors fall back to looking, as before."""
+        api = as_api(api)
         if screen_hint(prompt): return True
         try:
-            model = next((m for m in ROUTER_MODELS if m in self.models(key)), None)
+            available = self.models(api)
+            model = next((m for m in ROUTER_MODELS if m in available), None) if api.groq else self.pick(api, available, False)[0]
             if not model: return True
             turns = [dict(user=str(h.get("user", ""))[:200], assistant=str(h.get("assistant", ""))[:200]) for h in list(history)[-2:] if isinstance(h, dict)]
-            r = requests.post(BASE + "/chat/completions", headers={"Authorization": "Bearer " + key}, timeout=(5, 15), json=dict(
-                model=model, temperature=0, max_completion_tokens=400, reasoning_effort="low", response_format={"type": "json_object"},
-                messages=[dict(role="system", content=ROUTER_SYSTEM),
-                          dict(role="user", content=json.dumps(dict(request=prompt[:1000], previous_turns=turns), ensure_ascii=False))]))
+            payload = dict(model=model, temperature=0, messages=[dict(role="system", content=ROUTER_SYSTEM),
+                           dict(role="user", content=json.dumps(dict(request=prompt[:1000], previous_turns=turns), ensure_ascii=False))], **self.limit(api, 400))
+            if "gpt-oss" in model: payload["reasoning_effort"] = "low"
+            if (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
+            r = requests.post(api.base + "/chat/completions", headers=api.headers(), timeout=(5, 15), json=payload)
             check(r)
             return parse_route(r.json()["choices"][0]["message"].get("content") or "")
         except RateLimited: raise
         except Exception: return True
 
     STT_MODELS = ("whisper-large-v3-turbo", "whisper-large-v3")
-    def transcribe(self, key, wav, language=None):
-        """Speech -> text with Groq Whisper."""
-        ids = self.models(key)
-        model = next((m for m in self.STT_MODELS if m in ids), None)
-        if not model: raise RuntimeError("No speech-to-text model is available on your Groq account.")
+    def transcribe(self, api, wav, language=None):
+        """Speech -> text with the provider's Whisper-style endpoint."""
+        api = as_api(api)
+        ids = self.models(api)
+        model = next((m for m in api.profile.kind.stt if m in ids), None)
+        if not model: raise RuntimeError(f"No speech-to-text model is available on your {api.name} account.")
         data = dict(model=model, response_format="json", temperature="0", prompt="Nebula Desk, Windows, Groq.")
         if language: data["language"] = language
-        r = requests.post(BASE + "/audio/transcriptions", headers={"Authorization": "Bearer " + key}, timeout=(10, 60),
+        r = requests.post(api.base + "/audio/transcriptions", headers=api.headers(), timeout=(10, 60),
                           data=data, files={"file": ("speech.wav", wav, "audio/wav")})
         check(r)
         return " ".join(str(r.json().get("text", "")).split())
 
-    def ask(self, key, prompt, raw, history, ocr_enabled, allow_actions=False, toolbox=None):
-        headers = {"Authorization": "Bearer " + key}
-        available = self.models(key)
-        model = choose_model(available, raw is not None)
-        if not model: raise RuntimeError("No supported model is available. Check your Groq key or disable vision.")
+    def ask(self, api, prompt, raw, history, ocr_enabled, allow_actions=False, toolbox=None):
+        api = as_api(api); headers = api.headers()
+        available = self.models(api)
+        model, send_image = self.pick(api, available, raw is not None)
+        if not model: raise RuntimeError(f"No supported model is available. Check your {api.name} key or disable vision.")
         boxes = []; note = ""
         image = Image.open(io.BytesIO(raw)).convert("RGB") if raw else None
         if image is not None and ocr_enabled:
@@ -105,19 +129,32 @@ class Agent:
         if toolbox and toolbox.app: ctx["app"] = dict(name=toolbox.app, title=toolbox.title[:120])
         if learned: ctx["learned_skills"] = learned
         context = json.dumps(ctx, ensure_ascii=False); content = context
-        if image is not None:
+        if image is not None and not send_image: ctx["screenshot"] = False; context = json.dumps(ctx, ensure_ascii=False); content = context
+        if image is not None and send_image:
             image.thumbnail((1280, 1280)); out = io.BytesIO(); image.save(out, "JPEG", quality=80)   # ~half the image tokens of 1920px
             content = [dict(type="text", text=context), dict(type="image_url", image_url={"url": "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()})]
         messages = [dict(role="system", content=SYSTEM), dict(role="user", content=content)]
         specs = toolbox.specs() if toolbox else []
-        rounds = 0; repaired = False
+        if (api.base, model) in self.no_tools: specs = []
+        rounds = 0; repaired = False; text_model = model
         budget = 4096 if CODEY.search(prompt) else 1500   # reserved output counts against tokens-per-minute
         for _ in range(MAX_TOOL_ROUNDS + 3):
-            payload = dict(model=model, messages=messages, temperature=.35, max_completion_tokens=budget)
-            if model.startswith("openai/gpt-oss"): payload["reasoning_effort"] = "low"
+            payload = dict(model=model, messages=messages, temperature=.35, **self.limit(api, budget))
+            if "gpt-oss" in model: payload["reasoning_effort"] = "low"
             if specs: payload.update(tools=specs, tool_choice="auto" if rounds < MAX_TOOL_ROUNDS else "none")
-            else: payload["response_format"] = {"type": "json_object"}
-            r = requests.post(BASE + "/chat/completions", headers=headers, json=payload, timeout=(10, 90)); check(r)
+            elif (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
+            r = requests.post(api.base + "/chat/completions", headers=headers, json=payload, timeout=(10, 90))
+            if r.status_code in (400, 422) and not api.groq:
+                # Some models can't take images, tools or JSON mode: drop the
+                # newest feature the request used and remember it, then retry.
+                if isinstance(messages[1]["content"], list):
+                    self.no_vision.add((api.base, model)); ctx["screenshot"] = False
+                    messages[1]["content"] = json.dumps(ctx, ensure_ascii=False)
+                    if model != text_model or api.profile.vision: model = api.profile.model or suggest(api.profile, available) or model
+                    continue
+                if specs and rounds == 0: self.no_tools.add((api.base, model)); specs = []; continue
+                if "response_format" in payload and (api.base, model) not in self.no_json: self.no_json.add((api.base, model)); continue
+            check(r)
             msg = r.json()["choices"][0]["message"]
             calls = [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict) and c.get("function")]
             if calls and rounds < MAX_TOOL_ROUNDS:

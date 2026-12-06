@@ -133,3 +133,55 @@ class UITests(unittest.TestCase):
         icon=brand.app_icon(); self.assertFalse(icon.isNull())
         self.assertGreaterEqual(len(icon.availableSizes()),8)
 if __name__=="__main__": unittest.main()
+
+
+class SettingsDialog(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app=QApplication.instance() or QApplication([]); install_theme(cls.app)
+    def make(self, keys):
+        from nebula.ui import Preferences, Bridge
+        from nebula import providers, voice
+        class F: pass
+        f=F(); f.cfg=DEFAULT.copy(); f.update=None; f.last_model=""; f.bridge=Bridge(); f.voice_downloading=False
+        f.profiles=providers.load([]); f.key=keys.get("groq",""); f.download_voice=lambda: None
+        classic=mock.Mock(); classic.voices.return_value=[]; f.speaker=voice.Voices(classic,None)
+        with mock.patch("nebula.settings.get_key", side_effect=lambda pid="groq": keys.get(pid,"")), mock.patch("nebula.voice.installed", return_value=False):
+            return f, Preferences(f)
+    def test_switch_add_and_save_providers_and_cursor(self):
+        keys={"groq":"gsk_a","openai":"sk-old"}; f,d=self.make(keys)
+        with mock.patch("nebula.settings.get_key", side_effect=lambda pid="groq": keys.get(pid,"")):
+            self.assertEqual(d.prov.currentData(),"groq"); self.assertFalse(d.base_row.isVisibleTo(d)); self.assertEqual(d.model.currentText(),"Automatic")
+            d.prov.setCurrentIndex(d.prov.findData("openai")); self.assertEqual(d.key.text(),"sk-old"); d.key.setText("sk-new"); d.model.setCurrentText("gpt-5")
+            d.prov.setCurrentIndex(d.prov.findData("ollama")); self.assertTrue(d.base_row.isVisibleTo(d)); self.assertFalse(d.key_row.isVisibleTo(d))
+            d.add_custom(); d.name_edit.setText("Work"); d.base_edit.setText("https://llm.example.com/v1/"); d.model.setCurrentText("big-model")
+            d.cur_style.setCurrentIndex(d.cur_style.findData("custom")); self.assertTrue(d.colors_box.isVisibleTo(d)); d.colors["cursor_fill"]="#34d399"
+            saved={}; writes=[]
+            f.load_provider=lambda: None; f.cursor=mock.Mock(); f.sync_menu=lambda: None; f.layout=lambda: None; f.bar=mock.Mock()
+            with mock.patch("nebula.settings.save", side_effect=saved.update), mock.patch("nebula.settings.startup"), \
+                 mock.patch("nebula.settings.set_key", side_effect=lambda k,pid="groq": writes.append((pid,k))):
+                d.apply()
+        self.assertEqual(writes,[("openai","sk-new")])   # unchanged keys aren't rewritten
+        self.assertEqual(saved["provider"],"custom-1")
+        by={p["id"]:p for p in saved["providers"]}
+        self.assertEqual(by["openai"]["model"],"gpt-5"); self.assertEqual(by["custom-1"],dict(id="custom-1",preset="custom",name="Work",base="https://llm.example.com/v1",model="big-model",vision=""))
+        self.assertEqual((saved["cursor_style"],saved["cursor_fill"]),("custom","#34d399"))
+    def test_insecure_custom_server_is_refused(self):
+        f,d=self.make({}); d.add_custom(); d.base_edit.setText("http://api.example.com/v1")
+        with mock.patch("nebula.ui.warning") as w, mock.patch("nebula.settings.save") as save:
+            d.apply()
+        self.assertIn("https", w.call_args[0][1]); save.assert_not_called()
+
+
+class SpeechProvider(unittest.TestCase):
+    def test_voice_input_falls_back_to_a_provider_that_can_transcribe(self):
+        from nebula.ui import Controller
+        from nebula import providers
+        class C: pass
+        c=C(); c.cfg={"provider":"deepseek"}; c.profiles=providers.load([]); c.key="ds"
+        c.profile=lambda: Controller.profile(c); c.api=lambda: Controller.api(c)
+        with mock.patch("nebula.settings.get_key", side_effect=lambda pid="groq": {"openai":"sk"}.get(pid,"")):
+            api=Controller.stt_api(c)
+        self.assertEqual((api.profile.id,api.key),("openai","sk"))
+        with mock.patch("nebula.settings.get_key", return_value=""): self.assertIsNone(Controller.stt_api(c))
+        c.cfg["provider"]="groq"; c.key="gsk"; self.assertEqual(Controller.stt_api(c).profile.id,"groq")

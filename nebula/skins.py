@@ -5,8 +5,9 @@ from PIL import Image, ImageSequence
 from PySide6.QtGui import QPixmap
 from .core import ani_frames
 from . import brand
-def default_pixmap(size):
-    return brand.render_pointer(round(size*.62),1.0)[0]
+def default_pixmap(size,cfg=None):
+    fill,outline,_=brand.cursor_colors(cfg or {})
+    return brand.render_pointer(round(size*.66),1.0,fill=fill,outline=outline)[0]
 def read_skin(path,size):
     """[] means: use the built-in Nebula pointer."""
     if not path: return []

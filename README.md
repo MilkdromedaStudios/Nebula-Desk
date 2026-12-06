@@ -49,7 +49,9 @@ The Win key still opens normal Start search, and Nebula steps aside while Start 
 
 Nebula lives in the search bar. For each task, it pops out of the bar's sparkle with a burst and flies to what it wants to show you, along curved paths with a comet trail (turn it off in Settings → Cursor → Flight trail). It leans into turns, squashes as it lands, floats while it talks and ripples when it clicks. When the task is done, it spirals back into the bar and disappears, and the bar glows to show it's home.
 
-If Groq's free-plan limit is reached, Nebula says so and flies home to rest. The search bar then shows a countdown until the limit resets.
+**Its look.** Nebula points with a classic desktop arrow, small and crisp at any scaling. Settings → Cursor → **Style** offers *Nebula* (violet gradient), *Classic white*, *Classic black* or *Custom colors*, where you pick the fill and outline colors and the trail follows the fill. There's a live preview next to the list. Size is in the same section (default 28 px). You can still use your own image (PNG, GIF, WebP, ICO, CUR or ANI) instead.
+
+If the provider's limit is reached (Groq's free plan, for example), Nebula says so and flies home to rest. The search bar then shows a countdown until the limit resets.
 
 ## Click and type, only when asked
 
@@ -102,9 +104,19 @@ Nebula decides for itself when a tool would help, and shows what it's doing in i
 
 Web pages, search results and control labels count as information only. They can't tell Nebula to do anything, and they never unlock clicking or typing you didn't ask for.
 
-## API key and updates
+## AI providers
 
-- Your Groq API key is encrypted for your Windows account (DPAPI) and stored in `%LOCALAPPDATA%\NebulaDesk`. A copy is also kept in Windows Credential Manager. It survives restarts and updates.
+Nebula uses Groq by default, because its free plan is enough for everyday use. You can switch to another provider, or to your own server, in Settings → **AI provider**. Each one keeps its own API key and model, so switching back and forth costs nothing. Switch any time from **Tray → AI provider**, which lists the providers you've set up.
+
+- **Presets:** Groq, OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Mistral, DeepSeek, xAI Grok, Cerebras, Together AI, plus Ollama and LM Studio running on your own PC. Pick one, paste its key (each preset links to where you get one) and you're done. *Automatic* picks a sensible model from your account. Press **Load** to choose a specific one.
+- **Custom:** press **＋** to add any OpenAI-compatible API: give it a name, its address (usually ending in `/v1`), an optional key and a model. Addresses must use `https://`, except servers on this PC or your local network, so a key is never sent unencrypted over the internet.
+- **Screen model:** when Nebula looks at your screen, it uses the same model, a separate vision model you pick, or *None (text only)*. With *None*, it reads the screen with on-device text detection instead. If a model turns out not to accept screenshots, tools or JSON mode, Nebula notices, retries without them and remembers.
+- **Voice input** needs a provider that can transcribe speech (Groq or OpenAI). With another provider active, Nebula uses your saved Groq or OpenAI key just for transcription.
+- Web search uses DuckDuckGo and Wikipedia with every provider. Groq's built-in browser search is only available with Groq.
+
+## API keys and updates
+
+- API keys are encrypted for your Windows account (DPAPI) and stored in `%LOCALAPPDATA%\NebulaDesk`, with a copy in Windows Credential Manager. Each provider's key is kept separately, and all of them survive restarts and updates.
 - Nebula checks [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases) shortly after it starts, then every 6 hours. You can turn this off in Settings. When an update exists, the tray offers it. Nebula downloads the installer, checks its SHA-256 against the release's `SHA256SUMS.txt`, then installs silently and reopens. You can also check from Tray → Check for updates or from Settings, or skip a version.
 
 ## Tray-only behavior
@@ -133,6 +145,6 @@ Designed for stable and Insider Beta Windows builds using documented Win32 calls
 
 ## Privacy
 
-With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to Groq (or DuckDuckGo or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to Groq when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. Voice: audio is recorded only while the mic is lit and is sent to Groq for transcription. Nothing is kept on this PC. Spoken replies are made on this PC, by the natural voice or by Windows, and sent nowhere. The natural voice's files come from huggingface.co, pinned to one version and checked against SHA-256 checksums before use. The update check sends an anonymous request to the GitHub API.
+Nebula sends your requests to the AI provider you chose (Groq by default) and to no one else. With screen vision off, only prompts and recent conversation context go to the provider. With vision on, the current monitor image (unless the screen model is *None*) and OCR text also go to it, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to DuckDuckGo (or Groq's browser search or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to the provider when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. Voice: audio is recorded only while the mic is lit and is sent to Groq or OpenAI for transcription. Nothing is kept on this PC. Spoken replies are made on this PC, by the natural voice or by Windows, and sent nowhere. The natural voice's files come from huggingface.co, pinned to one version and checked against SHA-256 checksums before use. The update check sends an anonymous request to the GitHub API.
 
 See LICENSE. The optional natural voice model is Supertonic 2 by Supertone Inc., downloaded separately under the [OpenRAIL-M license](https://huggingface.co/Supertone/supertonic-2/blob/main/LICENSE), which includes use restrictions. Nebula's code that runs it is MIT.

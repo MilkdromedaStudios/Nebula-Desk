@@ -7,7 +7,7 @@ from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRe
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
                                QFileIconProvider, QScrollArea, QFrame, QAbstractButton)
-from . import settings, windows, brand, updater, skills, voice, __version__
+from . import settings, windows, brand, updater, skills, voice, providers, groq, __version__
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
@@ -40,6 +40,7 @@ class Bridge(QObject):
     voice_failed = Signal(str)
     voice_dl_progress = Signal(int)
     voice_dl_done = Signal(str)
+    models_loaded = Signal(str, object)
 
 
 def overlay(w):
@@ -112,7 +113,8 @@ class Cursor(QWidget):
     # ---------------------------------------------------------- basics ---
     def reload(self):
         self.frame_timer.stop(); self.frames = read_skin(self.cfg["cursor_path"], self.cfg["size"]); self.index = len(self.frames) - 1
-        self.length = max(12, round(self.cfg["size"] * .62)); self.pointer = None
+        self.length = max(12, round(self.cfg["size"] * .66)); self.pointer = None
+        self.fill, self.outline, self.accents = brand.cursor_colors(self.cfg)
         self.next_frame() if self.frames else self.update()
     def now(self): return self.clock.elapsed() / 1000.0
     def tip(self): return self.tipf.toPoint()
@@ -122,7 +124,8 @@ class Cursor(QWidget):
     def render(self):
         dpr = self.devicePixelRatioF() or 1.0
         if self.pointer is None or dpr != self.dpr:
-            self.dpr = dpr; self.pointer = brand.render_pointer(self.length, dpr, glow=True)
+            self.dpr = dpr; self.pointer = brand.render_pointer(self.length, dpr, glow=self.cfg.get("cursor_style", "nebula") in ("nebula", "custom"),
+                                                                fill=self.fill, outline=self.outline)
     def next_frame(self):
         if not self.frames: return
         self.index = (self.index + 1) % len(self.frames); self.update()
@@ -224,7 +227,7 @@ class Cursor(QWidget):
         if len(self.trail) > 1:
             for (x0, y0, t0), (x1, y1, t1) in zip(self.trail, self.trail[1:]):
                 k = max(0.0, 1 - (now - t1) / .3)
-                col = QColor(brand.VIOLET).toRgb(); col2 = QColor(brand.CYAN)
+                col = QColor(self.accents[0]).toRgb(); col2 = QColor(self.accents[1])
                 col.setRed(int(col.red() * k + col2.red() * (1 - k))); col.setGreen(int(col.green() * k + col2.green() * (1 - k)))
                 col.setBlue(int(col.blue() * k + col2.blue() * (1 - k))); col.setAlpha(int(170 * k * self.scale))
                 p.setPen(QPen(col, max(.6, self.length * .28 * k * self.scale), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -237,7 +240,8 @@ class Cursor(QWidget):
         h = QPointF(self.hot)
         if self.ripple is not None:
             t = self.ripple; rad = 4 + ease_out_back(t, .8) * self.length * 1.1
-            p.setPen(QPen(QColor(139, 92, 246, int(230 * (1 - t))), 2.4)); p.setBrush(QColor(56, 189, 248, int(55 * (1 - t))))
+            a1 = QColor(self.accents[0]); a1.setAlpha(int(230 * (1 - t))); a2 = QColor(self.accents[1]); a2.setAlpha(int(55 * (1 - t)))
+            p.setPen(QPen(a1, 2.4)); p.setBrush(a2)
             p.drawEllipse(h, rad, rad)
             p.setPen(QPen(QColor(255, 255, 255, int(160 * (1 - t))), 1.2)); p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(h, rad * .55, rad * .55)
@@ -608,7 +612,7 @@ class SearchBar(QWidget):
         text = ("Listening… pause or click to finish" if self.listening == "listening" else
                 "Transcribing…" if self.listening == "transcribing" else
                 "Nebula is thinking…" if self.is_busy else
-                f"Groq limit reached · resets in {fmt_wait(left)}" if left > 0 else "Search or ask Nebula")
+                f"{groq.active['name']} limit reached · resets in {fmt_wait(left)}" if left > 0 else "Search or ask Nebula")
         for ent in (self.entry, self.popup_entry): ent.setPlaceholderText(text)
     def update_chip(self):
         """Right-hand chip says what Enter will do (Ask / Open / = …)."""
@@ -805,16 +809,40 @@ class Preferences(GlassDialog):
         def section(name):
             l = QLabel(name.upper()); l.setObjectName("section"); b.addWidget(l)
             f, lay = card(); b.addWidget(f); return lay
-        s = section("Assistant")
-        self.key = QLineEdit(app.key); self.key.setEchoMode(QLineEdit.EchoMode.Password); self.key.setPlaceholderText("gsk_…"); self.key.setFixedWidth(220)
-        saved = "✓ Saved securely on this PC · " if app.key else ""
-        s.addWidget(setting_row("Groq API key", saved + '<a style="color:#c4b5fd;text-decoration:none" href="https://console.groq.com/keys">Get a free key ↗</a>', self.key))
-        s.itemAt(s.count() - 1).widget().findChildren(QLabel)[1].setOpenExternalLinks(True)
-        s.addWidget(divider())
+        s = section("AI provider")
+        self.profiles = [providers.Profile(**p.to_dict()) for p in (getattr(app, "profiles", None) or providers.defaults())]
+        self.cur = c.get("provider", "groq") if any(p.id == c.get("provider") for p in self.profiles) else "groq"
+        self.keys = {self.cur: getattr(app, "key", "")}; self.listed = {}; self.saved_keys = {}
+        def part(w, first=False):
+            box = QWidget(); v = QVBoxLayout(box); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
+            if not first: v.addWidget(divider())
+            v.addWidget(w); s.addWidget(box); return box
+        def note_of(row):
+            n = row.findChild(QLabel, "muted"); n.setOpenExternalLinks(True); n.setTextFormat(Qt.TextFormat.RichText); return n
+        self.prov = QComboBox(); self.prov.setFixedWidth(200)
+        for p in self.profiles: self.prov.addItem(p.label, p.id)
+        add = QPushButton("＋"); add.setObjectName("ghost"); add.setToolTip("Add a custom OpenAI-compatible API"); add.setFixedWidth(34); add.clicked.connect(self.add_custom)
+        part(setting_row("Provider", "Each keeps its own key and model. Switch any time from the tray menu.", [self.prov, add]), first=True)
+        self.name_edit = QLineEdit(); self.name_edit.setFixedWidth(160); self.name_edit.setPlaceholderText("My server")
+        self.remove_btn = QPushButton("Remove"); self.remove_btn.setObjectName("ghost"); self.remove_btn.clicked.connect(self.remove_custom)
+        self.name_row = part(setting_row("Name", "Shown in the tray menu.", [self.name_edit, self.remove_btn]))
+        self.base_edit = QLineEdit(); self.base_edit.setFixedWidth(250); self.base_edit.setPlaceholderText("https://api.example.com/v1")
+        row = setting_row("Server", " ", self.base_edit); self.base_note = note_of(row); self.base_row = part(row)
+        self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.EchoMode.Password); self.key.setFixedWidth(220)
+        row = setting_row("API key", " ", self.key); self.key_note = note_of(row); self.key_row = part(row)
+        self.model = QComboBox(); self.model.setEditable(True); self.model.setFixedWidth(220)
+        load = QPushButton("Load"); load.setObjectName("ghost"); load.setToolTip("List the models this provider offers"); load.clicked.connect(self.load_models)
+        row = setting_row("Model", " ", [self.model, load]); self.model_note = note_of(row); part(row)
+        self.vision_model = QComboBox(); self.vision_model.setEditable(True); self.vision_model.setFixedWidth(220)
+        part(setting_row("Screen model", "Used when Nebula looks at your screen. Pick “None” for text-only models: Nebula then reads the screen with on-device text detection.", self.vision_model))
         left = usage.left(getattr(app, "last_model", ""))
-        s.addWidget(setting_row("Groq usage", (left + ". " if left else "Shown after your next request. ") +
+        part(setting_row("Usage", (left + ". " if left else "Shown after your next request, when the provider reports it. ") +
             "Tray → Last reply shows what each answer used.", QLabel("")))
-        s.addWidget(divider())
+        self.prov.setCurrentIndex(max(0, self.prov.findData(self.cur))); self.show_profile(self.cur)
+        self.prov.currentIndexChanged.connect(self.provider_changed)
+        bridge = getattr(app, "bridge", None)
+        if bridge: bridge.models_loaded.connect(self.models_loaded)
+        s = section("Assistant")
         self.vision_toggle = Toggle(c["screen"]); s.addWidget(setting_row("Screen vision", "Lets Nebula see your screen to point at things. A small model checks each request first, so it only looks when needed.", self.vision_toggle))
         s.addWidget(divider())
         self.ocr = Toggle(c["ocr"]); s.addWidget(setting_row("Local text detection", "On-device OCR for more precise pointing.", self.ocr))
@@ -847,7 +875,7 @@ class Preferences(GlassDialog):
         self.talk = QComboBox(); self.talk.setFixedWidth(190)
         for code, name in (("voice", "When I talk to it"), ("always", "Always"), ("off", "Off")): self.talk.addItem(name, code)
         self.talk.setCurrentIndex(max(0, self.talk.findData(c["talk"])))
-        s.addWidget(setting_row("Talk back", "Nebula reads its replies aloud on this PC: free, offline, no Groq usage. Esc stops it.", self.talk))
+        s.addWidget(setting_row("Talk back", "Nebula reads its replies aloud on this PC: free, offline, no API usage. Esc stops it.", self.talk))
         s.addWidget(divider())
         speaker = getattr(app, "speaker", None); self.speaker = speaker
         self.get_voice = QPushButton(); self.get_voice.clicked.connect(self.download_voice)
@@ -864,7 +892,21 @@ class Preferences(GlassDialog):
         s.addWidget(divider())
         s.addWidget(setting_row("Speaking speed", "−5 slowest, 0 normal, 5 fastest.", [self.tts_rate, test]))
         s = section("Cursor")
-        self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("Nebula pointer (default)")
+        self.cur_style = QComboBox(); self.cur_style.setFixedWidth(150)
+        for code, name in (("nebula", "Nebula"), ("white", "Classic white"), ("black", "Classic black"), ("custom", "Custom colors")): self.cur_style.addItem(name, code)
+        self.cur_style.setCurrentIndex(max(0, self.cur_style.findData(c.get("cursor_style", "nebula"))))
+        self.cur_preview = QLabel(); self.cur_preview.setFixedSize(44, 44); self.cur_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        s.addWidget(setting_row("Style", "The arrow Nebula points with. Custom colors also tint its trail.", [self.cur_preview, self.cur_style]))
+        self.colors = {"cursor_fill": c.get("cursor_fill", "#8b5cf6"), "cursor_outline": c.get("cursor_outline", "#ffffff")}
+        self.fill_btn = QPushButton(); self.outline_btn = QPushButton()
+        for btn, k, title in ((self.fill_btn, "cursor_fill", "Fill color"), (self.outline_btn, "cursor_outline", "Outline color")):
+            btn.setFixedSize(64, 28); btn.setToolTip(title); btn.clicked.connect(lambda _=False, k=k, title=title: self.pick_color(k, title))
+        self.colors_box = QWidget(); cv = QVBoxLayout(self.colors_box); cv.setContentsMargins(0, 0, 0, 0); cv.setSpacing(0)
+        cv.addWidget(divider()); cv.addWidget(setting_row("Colors", "Fill, then outline. Pick a dark outline for a light fill, or the other way round.", [self.fill_btn, self.outline_btn]))
+        s.addWidget(self.colors_box)
+        self.cur_style.currentIndexChanged.connect(self.cursor_preview); self.cursor_preview()
+        s.addWidget(divider())
+        self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("None: use the arrow above")
         pick = QPushButton("Browse"); pick.clicked.connect(self.pick); reset = QPushButton("Reset"); reset.setObjectName("ghost"); reset.clicked.connect(self.skin.clear)
         row = QWidget(); rl = QHBoxLayout(row); rl.setContentsMargins(0, 8, 0, 8); rl.setSpacing(6)
         lbl = QLabel("Image"); lbl.setFixedWidth(60); rl.addWidget(lbl); rl.addWidget(self.skin, 1); rl.addWidget(pick); rl.addWidget(reset); s.addWidget(row)
@@ -923,13 +965,97 @@ class Preferences(GlassDialog):
             windows.set_searchbox_mode(2); settings.save(self.app.cfg); self.native.setEnabled(False); self.native.setText("Applied")
             self.app.tray.showMessage("Nebula Desk", "Windows Search now shows a search box. If it doesn't update, sign out or restart Explorer.")
         except Exception as e: warning("Couldn't change Windows Search", str(e))
+    # -------------------------------------------------------- providers ---
+    def find(self, pid): return next(p for p in self.profiles if p.id == pid)
+    def key_for(self, pid):
+        if pid not in self.keys: self.keys[pid] = settings.get_key(pid)
+        self.saved_keys.setdefault(pid, self.keys[pid]); return self.keys[pid]
+    AUTO = "Automatic"; SAME = "Same model"; NONE = "None (text only)"
+    def show_profile(self, pid):
+        p = self.find(pid); k = p.kind; self.cur = pid
+        self.name_row.setVisible(k.custom); self.name_edit.setText(p.name)
+        self.base_row.setVisible(k.custom or k.local); self.base_edit.setText(p.base or k.base)
+        self.base_note.setText("Its OpenAI-compatible address, usually ending in /v1." + (f" {k.note}" if k.local else ""))
+        key = self.key_for(pid); self.key.setText(key)
+        self.key_row.setVisible(k.needs_key or k.custom); self.key.setPlaceholderText(k.hint or ("Optional" if not k.needs_key else ""))
+        link = f'<a style="color:#c4b5fd;text-decoration:none" href="{k.keys}">Get a key ↗</a>' if k.keys else ""
+        self.key_note.setText(("✓ Saved securely on this PC" if self.saved_keys.get(pid) else "Saved securely on this PC") + (" · " + link if link else ""))
+        auto = bool(k.suggest) or pid == "groq"
+        self.model.clear(); self.model.addItem(self.AUTO if auto else "", "")
+        for m in self.listed.get(pid, []): self.model.addItem(m, m)
+        if p.model: self.model.setCurrentText(p.model)
+        else: self.model.setCurrentIndex(0)
+        self.model.lineEdit().setPlaceholderText("Type a model, or press Load")
+        self.model_note.setText((k.note + " " if k.note and not k.local else "") + ("“Automatic” picks a good model from your account." if auto else "Press Load to list the server's models."))
+        self.vision_model.clear(); self.vision_model.addItem(self.SAME, ""); self.vision_model.addItem(self.NONE, "none")
+        for m in self.listed.get(pid, []): self.vision_model.addItem(m, m)
+        default_none = pid in ("deepseek",) and not p.vision
+        if p.vision == "none" or default_none: self.vision_model.setCurrentIndex(1)
+        elif p.vision: self.vision_model.setCurrentText(p.vision)
+        else: self.vision_model.setCurrentIndex(0)
+    def stash(self):
+        p = self.find(self.cur); k = p.kind
+        if k.custom: p.name = self.name_edit.text().strip()[:60] or "Custom"
+        base = self.base_edit.text().strip().rstrip("/")
+        p.base = base if k.custom or (k.local and base != k.base) else ""
+        m = self.model.currentText().strip(); p.model = "" if m in (self.AUTO, "") else m
+        v = self.vision_model.currentText().strip(); p.vision = "" if v in (self.SAME, "") else "none" if v == self.NONE else v
+        self.keys[self.cur] = self.key.text().strip()
+    def provider_changed(self, _):
+        pid = self.prov.currentData()
+        if not pid or pid == self.cur: return
+        self.stash(); self.show_profile(pid)
+    def add_custom(self):
+        self.stash(); pid = providers.new_custom_id(self.profiles)
+        p = providers.Profile(pid, "custom", f"Custom {pid.split('-')[-1]}"); self.profiles.append(p); self.keys[pid] = ""
+        self.prov.blockSignals(True); self.prov.addItem(p.label, pid); self.prov.setCurrentIndex(self.prov.count() - 1); self.prov.blockSignals(False)
+        self.show_profile(pid); self.base_edit.setFocus()
+    def remove_custom(self):
+        p = self.find(self.cur)
+        if not p.kind.custom: return
+        self.profiles.remove(p); self.keys[p.id] = ""; self.saved_keys.setdefault(p.id, settings.get_key(p.id))
+        self.prov.blockSignals(True); self.prov.removeItem(self.prov.findData(p.id)); self.prov.setCurrentIndex(0); self.prov.blockSignals(False)
+        self.show_profile(self.prov.currentData())
+    def load_models(self):
+        self.stash(); p = self.find(self.cur); bridge = getattr(self.app, "bridge", None)
+        try: base = providers.check_base(p.url)
+        except ValueError as e: self.model_note.setText(str(e)); return
+        api = providers.Api(providers.Profile(**(p.to_dict() | dict(base=base))), self.keys.get(p.id, ""))
+        self.model_note.setText("Loading models…"); pid = p.id
+        def work():
+            try: ids = providers.chat_models(Agent().models(api))
+            except Exception as e: ids = str(e)[:200] or "Couldn't reach the server."
+            if bridge: bridge.models_loaded.emit(pid, ids)
+        threading.Thread(target=work, daemon=True).start()
+    def models_loaded(self, pid, ids):
+        if isinstance(ids, str):
+            if pid == self.cur: self.model_note.setText(ids)
+            return
+        self.listed[pid] = ids
+        if pid == self.cur:
+            self.stash(); self.show_profile(pid)
+            self.model_note.setText(f"{len(ids)} models available. " + ("Keep “Automatic” or pick one." if self.model.itemText(0) == self.AUTO else "Pick one."))
+    # ----------------------------------------------------------- cursor ---
+    def cursor_cfg(self):
+        return {"cursor_style": self.cur_style.currentData() or "nebula", **self.colors}
+    def cursor_preview(self, *_):
+        cfg = self.cursor_cfg(); self.colors_box.setVisible(cfg["cursor_style"] == "custom")
+        for b, k in ((self.fill_btn, "cursor_fill"), (self.outline_btn, "cursor_outline")):
+            b.setStyleSheet(f"QPushButton {{ background: {self.colors[k]}; border: 1px solid rgba(255,255,255,.35); border-radius: 8px; }}")
+        dpr = self.devicePixelRatioF() or 1.0; fill, outline, _ = brand.cursor_colors(cfg)
+        pm, _ = brand.render_pointer(22, dpr, glow=cfg["cursor_style"] in ("nebula", "custom"), fill=fill, outline=outline, pad=8)
+        self.cur_preview.setPixmap(pm)
+    def pick_color(self, key, title):
+        from PySide6.QtWidgets import QColorDialog
+        col = QColorDialog.getColor(QColor(self.colors[key]), self, title)
+        if col.isValid(): self.colors[key] = col.name(); self.cursor_preview()
     def fill_voices(self, current):
         self.tts_voice.clear()
         for name, value in (self.speaker.choices() if self.speaker else [("Best available", "")]): self.tts_voice.addItem(name, value)
         self.tts_voice.setCurrentIndex(max(0, self.tts_voice.findData(current)))
     def refresh_voice(self, pct=0, error=""):
         if voice.installed():
-            note, label, enabled = "Installed. It runs on this PC: free, offline, and no Groq usage.", "Installed", False
+            note, label, enabled = "Installed. It runs on this PC: free, offline, and no API usage.", "Installed", False
         elif getattr(self.app, "voice_downloading", False):
             note, label, enabled = f"Downloading… {pct}% of {voice.SIZE_MB} MB. You can close Settings meanwhile.", "Downloading…", False
         else:
@@ -945,25 +1071,34 @@ class Preferences(GlassDialog):
                                            options=QFileDialog.Option.DontUseNativeDialog)
         if p: self.skin.setText(p)
     def apply(self):
-        c = self.app.cfg.copy()
+        c = self.app.cfg.copy(); self.stash()
         try:
+            for p in self.profiles:
+                if p.kind.custom or (p.kind.local and p.base):
+                    try: p.base = providers.check_base(p.url)
+                    except ValueError as e:
+                        if p.kind.custom and not p.base and p.id != self.cur: continue
+                        raise ValueError(f"{p.label}: {e}")
+            c.update(providers=[p.to_dict() for p in self.profiles if not (p.kind.custom and not p.base)], provider=self.cur)
             read_skin(self.skin.text(), self.cursor_size.value())
-            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(),
+            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(), **self.cursor_cfg(),
                      size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
                      web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked(),
                      voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "",
                      talk=self.talk.currentData() or "voice", tts_voice=self.tts_voice.currentData() or "", tts_rate=self.tts_rate.value())
-            settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)
+            for pid, k in self.keys.items():
+                if k != self.saved_keys.get(pid, settings.get_key(pid)): settings.set_key(k, pid)
+            settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
-        self.app.cfg.update(c); self.app.key = self.key.text().strip(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
+        self.app.cfg.update(c); self.app.load_provider(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
 
 
 # ============================================================ controller ===
 
 class Controller(QObject):
     def __init__(self, qt):
-        super().__init__(); self.qt = qt; self.cfg = settings.load(); self.key = settings.get_key(); self.agent = Agent(); self.bridge = Bridge()
+        super().__init__(); self.qt = qt; self.cfg = settings.load(); self.load_provider(); self.agent = Agent(); self.bridge = Bridge()
         self.busy = False; self.hidden = False; self.capturing = False; self.discover_busy = False; self.dialog = None; self.reply_dialog = None
         self.steps = []; self.total = 0; self.history = []; self.last_reply = ""; self.last_code = ""; self.capture_rect = None; self.capture_dpr = 1.0
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
@@ -985,6 +1120,8 @@ class Controller(QObject):
         m.addSeparator()
         self.vision = m.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.triggered.connect(self.toggle_vision)
         self.act_toggle = m.addAction("Click and type when asked"); self.act_toggle.setCheckable(True); self.act_toggle.triggered.connect(self.toggle_actions)
+        self.provider_menu = m.addMenu("AI provider"); self.provider_menu.setStyleSheet(STYLE)
+        self.provider_menu.aboutToShow.connect(self.fill_provider_menu)
         m.addSeparator()
         m.addAction("Last reply / code", self.show_code); m.addAction("Show demo", self.demo)
         m.addAction("Show / hide overlays", self.toggle); m.addAction("Settings…", self.open_settings)
@@ -1009,7 +1146,7 @@ class Controller(QObject):
         self.hotkey = Hotkey({windows.HOTKEY_ASK: self.focus_input, windows.HOTKEY_VOICE: self.voice}); qt.installNativeEventFilter(self.hotkey)
         self.hotkey_ok = windows.register(self.bar.winId()) if windows.WIN else False
         self.voice_key_ok = windows.register(self.bar.winId(), windows.HOTKEY_VOICE, 0x56) if windows.WIN else False
-        if not self.key: QTimer.singleShot(400, lambda: self.tray.showMessage("Welcome to Nebula Desk", "Right-click the tray icon → Settings to add your Groq API key. It's saved securely on this PC.", brand.app_icon()))
+        if not self.api().ready(): QTimer.singleShot(400, lambda: self.tray.showMessage("Welcome to Nebula Desk", "Right-click the tray icon → Settings to add an API key (Groq's is free). It's saved securely on this PC.", brand.app_icon()))
     def sync_menu(self):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
     def activated(self, reason):
@@ -1094,6 +1231,38 @@ class Controller(QObject):
         if self.busy or self.hidden: return
         self.talk_mode(False)   # the next unprompted bubble only talks in "Always" mode
         self.cursor.go_home(self.home, self.bar.absorb)
+    # -------------------------------------------------------- providers ---
+    def load_provider(self):
+        """Profiles from settings and the active one's key."""
+        self.profiles = providers.load(self.cfg.get("providers"))
+        if not any(p.id == self.cfg.get("provider") for p in self.profiles): self.cfg["provider"] = "groq"
+        self.key = settings.get_key(self.cfg["provider"]); groq.active["name"] = self.profile().label
+    def profile(self):
+        return next((p for p in self.profiles if p.id == self.cfg.get("provider")), self.profiles[0])
+    def api(self):
+        return providers.Api(self.profile(), self.key)
+    def stt_api(self):
+        """Who transcribes speech: the active provider if it can, else a saved Groq or OpenAI key."""
+        api = self.api()
+        if api.profile.kind.stt and api.ready(): return api
+        for pid in ("groq", "openai"):
+            k = settings.get_key(pid)
+            if k: return providers.Api(next(p for p in self.profiles if p.id == pid), k)
+        return None
+    def fill_provider_menu(self):
+        m = self.provider_menu; m.clear(); current = self.cfg.get("provider")
+        for p in self.profiles:
+            set_up = settings.get_key(p.id) if p.kind.needs_key else (p.model or p.base) if p.kind.local else p.url
+            if p.id != current and not set_up: continue   # only providers the user has set up
+            a = m.addAction(p.label); a.setCheckable(True); a.setChecked(p.id == current); a.triggered.connect(lambda _=False, pid=p.id: self.switch_provider(pid))
+        m.addSeparator(); m.addAction("Set up providers…", self.open_settings)
+    def switch_provider(self, pid):
+        if self.busy or pid == self.cfg.get("provider"): return
+        self.cfg["provider"] = pid
+        try: settings.save(self.cfg)
+        except OSError: pass
+        self.load_provider(); self.history.clear(); self.bar.cool_until = 0; self.bar.set_placeholder()   # another provider has its own limit
+        self.toast(f"Now using {self.api().name}" + (f" · {self.profile().model}" if self.profile().model else ""))
     def talk_mode(self, via_voice):
         """Talk back when the user spoke to Nebula (or always, if chosen)."""
         mode = self.cfg.get("talk", "voice")
@@ -1120,11 +1289,12 @@ class Controller(QObject):
         if self.busy or self.capturing: return
         usage.begin()
         if not self.cfg.get("voice", True): self.toast("Voice input is off. Turn it on in Settings → Voice."); return
-        if not self.key: self.open_settings(); return
+        stt = self.stt_api()
+        if not stt: self.toast(f"Voice input needs a Groq or OpenAI key ({self.api().name} can't transcribe speech). Add one in Settings → AI provider."); return
         if self.cfg.get("talk", "voice") != "off": self.speaker.warm()   # load the voice while the user talks
         if self.hidden: self.hidden = False; self.bar.state = None; self.layout()
         self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.bar.set_listening("listening")
-        key = self.key; lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop
+        lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop
         def work():
             from .core import VoiceGate, pcm_rms, wav_bytes
             mic = None; gate = VoiceGate(); pcm = bytearray()
@@ -1142,8 +1312,8 @@ class Controller(QObject):
                     b.voice_failed.emit("I didn't hear anything. Check your microphone, or Settings → Privacy & security → Microphone."); return
                 if len(pcm) < 16000: b.voice_text.emit(""); return   # under half a second: treat as cancelled
                 b.voice_state.emit("transcribing")
-                b.voice_text.emit(self.agent.transcribe(key, wav_bytes(bytes(pcm)), lang))
-            except RateLimited as e: b.voice_failed.emit(f"Groq's free limit is used up. Try again in {fmt_wait(e.wait)}.")
+                b.voice_text.emit(self.agent.transcribe(stt, wav_bytes(bytes(pcm)), lang))
+            except RateLimited as e: b.voice_failed.emit(f"{stt.name}'s limit is used up. Try again in {fmt_wait(e.wait)}.")
             except Exception as e: b.voice_failed.emit(str(e)[:300] or "Voice input failed.")
             finally:
                 if mic: mic.stop()
@@ -1180,7 +1350,7 @@ class Controller(QObject):
     def prefs_closed(self, _): self.dialog = None; self.sync_menu()
     def toggle_vision(self, yes):
         if self.busy: self.sync_menu(); return
-        if yes: yes = question("Turn on screen vision?", "Each prompt you send will include a screenshot of the current monitor and detected text, sent to Groq. Nothing is captured while idle.", "Turn on")
+        if yes: yes = question("Turn on screen vision?", "Each prompt you send will include a screenshot of the current monitor and detected text, sent to your AI provider. Nothing is captured while idle.", "Turn on")
         self.cfg["screen"] = yes; self.sync_menu(); settings.save(self.cfg)
     def toggle_actions(self, yes):
         self.cfg["actions"] = yes; self.sync_menu(); settings.save(self.cfg)
@@ -1193,7 +1363,7 @@ class Controller(QObject):
     # -------------------------------------------------------- AI round ---
     def submit(self, prompt):
         if self.busy: return
-        if not self.key: self.bar.entry.setText(prompt); self.open_settings(); return
+        if not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return
         if not self.via_voice: usage.begin()   # a spoken request also counts its transcription
         self.speaker.stop(); self.talk_mode(self.via_voice); self.via_voice = False
         if self.talking: self.speaker.warm()
@@ -1224,7 +1394,7 @@ class Controller(QObject):
             self.hovering = True; self.cursor.set_state("thinking")
             self.cursor.message(self.status, persistent=True)
         self.out(lambda: (self.cursor.set_state("thinking"), self.cursor.go(self.hover_point(), thinking)))
-        key = self.key; hist = tuple(self.history); ocr = self.cfg["ocr"]; allow = self.allow; c = self.cfg
+        key = self.api(); hist = tuple(self.history); ocr = self.cfg["ocr"]; allow = self.allow; c = self.cfg
         fg = self.target_fg; progress = self.bridge.progress.emit
         def work():
             try:
@@ -1320,10 +1490,10 @@ class Controller(QObject):
         if not self.busy: return
         self.say_and_leave(msg)
     def limited(self, wait):
-        """Groq's free limit: say so, fly home and rest until it resets."""
+        """The provider's rate limit: say so, fly home and rest until it resets."""
         if not self.busy: return
         self.bar.cooldown(wait or 60)
-        self.say_and_leave(f"Groq's free limit is used up, so I'm heading home to rest. Try again in {fmt_wait(wait)}.", badge="Limit")
+        self.say_and_leave(f"{self.api().name}'s limit is used up, so I'm heading home to rest. Try again in {fmt_wait(wait)}.", badge="Limit")
     def demo(self):
         if self.busy: return
         self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout()

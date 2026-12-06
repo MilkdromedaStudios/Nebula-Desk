@@ -31,6 +31,28 @@ def arrow_path(length, x=0.0, y=0.0):
     return rounded_poly(pts, (1.3 * s, 2.0 * s, 2.6 * s, 2.0 * s))
 
 
+def classic_arrow_path(length, x=0.0, y=0.0):
+    """The familiar desktop arrow with its little tail, tip at (x, y). `length`
+    is the tip-to-tail height."""
+    s = length / 20.0
+    pts = ((0, 0), (0, 16.4), (4.12, 12.37), (7.26, 20.0), (9.48, 18.87), (6.08, 11.65), (11.96, 11.18))
+    return rounded_poly([QPointF(x + px * s, y + py * s) for px, py in pts], (.5 * s, .7 * s, .5 * s, .6 * s, .6 * s, .5 * s, .7 * s))
+
+
+CURSOR_STYLES = {   # name: (fill, outline); fill None = Nebula gradient
+    "nebula": (None, "#ffffff"), "white": ("#ffffff", "#111111"), "black": ("#111111", "#ffffff")}
+
+
+def cursor_colors(cfg):
+    """(fill or None, outline, trail colours) for the cursor settings."""
+    style = cfg.get("cursor_style", "nebula")
+    if style == "custom":
+        fill = QColor(cfg.get("cursor_fill", VIOLET)); outline = cfg.get("cursor_outline", "#ffffff")
+        return fill.name(), outline, (fill.name(), fill.lighter(150).name())
+    fill, outline = CURSOR_STYLES.get(style, CURSOR_STYLES["nebula"])
+    return fill, outline, (VIOLET, CYAN)
+
+
 def sparkle_path(cx, cy, r, waist=0.22):
     """Four-point star."""
     path = QPainterPath(); w = r * waist
@@ -64,26 +86,29 @@ def _canvas(w, h, dpr):
     img.fill(Qt.GlobalColor.transparent); return img
 
 
-def render_pointer(length, dpr=1.0, glow=False, pad=None):
-    """Pointer with soft shadow (and optional accent glow).
-    Returns (QPixmap, tip offset in logical px)."""
+def render_pointer(length, dpr=1.0, glow=False, pad=None, fill=None, outline="#ffffff", classic=True):
+    """Pointer with soft shadow (and optional accent glow). `fill` None is the
+    Nebula gradient. Returns (QPixmap, tip offset in logical px)."""
     pad = pad if pad is not None else max(6, round(length * .45))
     size = length + pad * 2
-    path = arrow_path(length, pad, pad)
+    path = classic_arrow_path(length, pad, pad) if classic else arrow_path(length, pad, pad)
     def layer(color, offset=(0, 0)):
         img = _canvas(size, size, dpr); p = QPainter(img); p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.scale(dpr, dpr); p.translate(*offset); p.fillPath(path, QColor(color)); p.end(); return img
     out = _canvas(size, size, dpr); p = QPainter(out); p.setRenderHint(QPainter.RenderHint.Antialiasing)
     if glow:
-        g = _blur(layer(QColor(139, 92, 246, 200)), length * .28 * dpr); p.drawImage(0, 0, g)
-    sh = _blur(layer(QColor(5, 3, 20, 150), (0, length * .06)), length * .09 * dpr); p.drawImage(0, 0, sh)
+        tint = QColor(fill) if fill else QColor(139, 92, 246); tint.setAlpha(150 if fill else 200)
+        g = _blur(layer(tint), length * (.22 if classic else .28) * dpr); p.drawImage(0, 0, g)
+    sh = _blur(layer(QColor(5, 3, 20, 150), (length * .03, length * .06)), length * .07 * dpr); p.drawImage(0, 0, sh)
     p.scale(dpr, dpr)
-    p.fillPath(path, nebula_gradient(QPointF(pad, pad), QPointF(pad + length * .75, pad + length * .75)))
-    # top-left sheen
-    sheen = QLinearGradient(QPointF(pad, pad), QPointF(pad + length * .5, pad + length * .5))
-    sheen.setColorAt(0, QColor(255, 255, 255, 120)); sheen.setColorAt(1, QColor(255, 255, 255, 0))
-    p.fillPath(path, sheen)
-    p.setPen(QPen(QColor(255, 255, 255, 245), max(1.2, length / 15), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+    if fill: p.fillPath(path, QColor(fill))
+    else:
+        p.fillPath(path, nebula_gradient(QPointF(pad, pad), QPointF(pad + length * .75, pad + length * .75)))
+        sheen = QLinearGradient(QPointF(pad, pad), QPointF(pad + length * .5, pad + length * .5))   # top-left sheen
+        sheen.setColorAt(0, QColor(255, 255, 255, 120)); sheen.setColorAt(1, QColor(255, 255, 255, 0))
+        p.fillPath(path, sheen)
+    pen = QColor(outline); pen.setAlpha(245)
+    p.setPen(QPen(pen, max(1.3, length * (.075 if classic else 1 / 15)), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                   Qt.PenJoinStyle.RoundJoin))
     p.setBrush(Qt.BrushStyle.NoBrush); p.drawPath(path); p.end()
     pm = QPixmap.fromImage(out); pm.setDevicePixelRatio(dpr)
