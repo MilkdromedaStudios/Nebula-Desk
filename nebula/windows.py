@@ -163,24 +163,82 @@ def cursor_pos():
     p=W.POINT(); u.GetCursorPos(C.byref(p)); return (p.x,p.y)
 def escape_down():
     return WIN and bool(u.GetAsyncKeyState(0x1B)&0x8000)
-def click(x,y,kind="click",restore=True):
-    """Physical-pixel click. The user's pointer is put back afterwards."""
-    old=cursor_pos(); u.SetCursorPos(int(x),int(y)); time.sleep(.04)
+def _hop(x,y,events):
+    """Last resort: put the pointer on the target for one input burst and give
+    it straight back (~20 ms), measured from where the user's mouse is *now*."""
+    old=cursor_pos(); u.SetCursorPos(int(x),int(y))
+    try: _send(*events); time.sleep(.015)
+    finally: u.SetCursorPos(*old)
+
+def _uia_target(x,y):
+    import uiautomation as auto
+    ctrl=auto.ControlFromPoint(int(x),int(y))
+    if ctrl is None or getattr(ctrl,"ProcessId",0)==os.getpid(): return None
+    return ctrl
+
+def _uia_click(x,y):
+    """Click without touching the mouse: focus editable fields, otherwise use the
+    element's own Invoke / Toggle / Select / Expand / default action."""
+    import uiautomation as auto
+    with auto.UIAutomationInitializerInThread():
+        ctrl=_uia_target(x,y)
+        for _ in range(4):
+            if ctrl is None: return False
+            try:
+                if not ctrl.IsEnabled: return False
+                kind=ctrl.ControlTypeName
+                if kind in ("EditControl","DocumentControl","ComboBoxControl"):
+                    ctrl.SetFocus(); return True
+                for get,act in (("GetInvokePattern","Invoke"),("GetTogglePattern","Toggle"),("GetSelectionItemPattern","Select")):
+                    pat=getattr(ctrl,get)()
+                    if pat: getattr(pat,act)(); return True
+                pat=ctrl.GetExpandCollapsePattern()
+                if pat:
+                    (pat.Collapse if pat.ExpandCollapseState==auto.ExpandCollapseState.Expanded else pat.Expand)(); return True
+                pat=ctrl.GetLegacyIAccessiblePattern()
+                if pat and pat.DefaultAction: pat.DoDefaultAction(); return True
+            except Exception: return False
+            ctrl=ctrl.GetParentControl()
+    return False
+
+def click(x,y,kind="click"):
+    """Physical-pixel click that leaves the user's mouse alone where possible.
+    Returns 'uia' (no pointer used) or 'hop' (pointer borrowed for ~20 ms)."""
+    if kind=="click":
+        try:
+            if _uia_click(x,y): return "uia"
+        except Exception: pass
     down,up=(0x0008,0x0010) if kind=="right_click" else (0x0002,0x0004)
-    for i in range(2 if kind=="double_click" else 1):
-        _send(_mouse(down),_mouse(up)); time.sleep(.06)
-    time.sleep(.12)
-    if restore: u.SetCursorPos(*old)
-    return old
-def scroll(x,y,notches,restore=True):
-    old=cursor_pos(); u.SetCursorPos(int(x),int(y)); time.sleep(.04)
-    _send(_mouse(0x0800,120*int(notches))); time.sleep(.1)
-    if restore: u.SetCursorPos(*old)
-def type_text(text,stop=lambda:False):
-    """Unicode typing into the focused window, in small bursts."""
+    events=[_mouse(down),_mouse(up)]*(2 if kind=="double_click" else 1)
+    _hop(x,y,events); return "hop"
+
+def scroll(x,y,notches):
+    try:
+        import uiautomation as auto
+        with auto.UIAutomationInitializerInThread():
+            ctrl=_uia_target(x,y)
+            for _ in range(8):
+                if ctrl is None: break
+                pat=ctrl.GetScrollPattern()
+                if pat and pat.VerticallyScrollable:
+                    step=auto.ScrollAmount.SmallDecrement if notches>0 else auto.ScrollAmount.SmallIncrement
+                    for _ in range(abs(int(notches))*3): pat.Scroll(auto.ScrollAmount.NoAmount,step)
+                    return "uia"
+                ctrl=ctrl.GetParentControl()
+    except Exception: pass
+    _hop(x,y,[_mouse(0x0800,120*int(notches))]); return "hop"
+
+def type_text(text,stop=lambda:False,target=None):
+    """Unicode typing into the focused window, in small bursts. If focus moves
+    to another window mid-way (the user clicked elsewhere), stop rather than
+    typing into the wrong place."""
+    target=target or (int(u.GetForegroundWindow() or 0) if WIN else None)
     chunk=[]
     def flush():
-        if chunk: _send(*chunk); chunk.clear(); time.sleep(.012)
+        if not chunk: return
+        if target and int(u.GetForegroundWindow() or 0)!=target:
+            raise RuntimeError("You switched windows, so I stopped typing there.")
+        _send(*chunk); chunk.clear(); time.sleep(.012)
     for ch in text.replace("\r\n","\n").replace("\r","\n"):
         if stop(): break
         if ch=="\n": chunk+= [_key(0x0D),_key(0x0D,True)]

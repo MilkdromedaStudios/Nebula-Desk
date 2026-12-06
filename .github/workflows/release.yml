@@ -74,17 +74,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $notes = @'
-          ## Nebula Desk v0.4.0
-          
-          - **Redesigned UI.** A new app icon, a new animated cursor, and a compact Windows 11-style look with switches and grouped settings.
-          - **Smart search bar.** Nebula sits exactly on the taskbar's Search box and matches its theme. It hides and reappears with an auto-hiding taskbar. Typing ranks apps, Settings pages, maths, Windows search, web search and Ask Nebula.
-          - **Click and type, only when asked.** For prompts like "click Save" or "open Notepad and type hi", Nebula acts, up to 6 times per request. It puts your mouse back after each click and never uses the Windows key. Esc, moving the mouse, or Tray → Stop ends it. Questions only get pointing.
-          
-          **Downloads (Windows 10/11 x64):** `NebulaDesk-Setup-x64.exe` installs for the current user only, with an optional desktop shortcut and start-on-sign-in. `NebulaDesk-Portable-x64.zip` needs no install: extract it and run `NebulaDesk.exe`.
-          
-          The automated tests pass on Windows CI. Clicking, typing and taskbar placement still need hands-on checks on real machines (see QA.md). The installer is unsigned, so SmartScreen may warn you before it runs.
-          '@
+          $file = "docs/release-notes/v$env:VERSION.md"
+          $notes = if (Test-Path $file) { Get-Content $file -Raw } else { "Nebula Desk v$env:VERSION" }
+          $notes += "`n`n**Windows 10/11 x64:** ``NebulaDesk-Setup-x64.exe`` (per-user installer) or ``NebulaDesk-Portable-x64.zip``. The installer is unsigned, so SmartScreen may warn. Checksums are in ``SHA256SUMS.txt``."
           gh release view $env:TAG --repo "${{ github.repository }}" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --clobber --repo "${{ github.repository }}"

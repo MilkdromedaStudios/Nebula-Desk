@@ -309,3 +309,86 @@ def search_results(query,apps=(),limit=7):
     elif set_hits and set_hits[0].score>=60: out=[*set_hits,*app_hits,ask,win,web]
     else: out=[ask,*app_hits,*set_hits,win,web]
     return out[:limit]
+
+# ------------------------------------------------------------- animation ---
+
+def ease_in_out(t):
+    t=max(0.0,min(1.0,t))
+    return 4*t*t*t if t<.5 else 1-(-2*t+2)**3/2
+
+def ease_out_back(t,s=1.70158):
+    t=max(0.0,min(1.0,t))-1
+    return 1+(s+1)*t*t*t+s*t*t
+
+def ease_in(t):
+    t=max(0.0,min(1.0,t)); return t*t*t
+
+def arc_control(p0,p2,bend=.22):
+    """Control point for a curved flight that bulges upward (screen y-)."""
+    mx,my=(p0[0]+p2[0])/2,(p0[1]+p2[1])/2
+    dx,dy=p2[0]-p0[0],p2[1]-p0[1]; d=math.hypot(dx,dy)
+    if d<1: return (mx,my)
+    nx,ny=-dy/d,dx/d
+    if ny>0 or (ny==0 and nx>0): nx,ny=-nx,-ny
+    k=min(d*bend,180)
+    return (mx+nx*k,my+ny*k)
+
+def bezier(p0,p1,p2,t):
+    a=(1-t)*(1-t); b=2*(1-t)*t; c=t*t
+    return (a*p0[0]+b*p1[0]+c*p2[0],a*p0[1]+b*p1[1]+c*p2[1])
+
+# ------------------------------------------------------------ rate limits ---
+
+def parse_wait(value):
+    """Seconds from a Retry-After / Groq reset value: '12', '7.6s', '2m59.5s', '1h2m'."""
+    if value is None: return None
+    s=str(value).strip().lower()
+    try: return max(0.0,float(s))
+    except ValueError: pass
+    parts=re.findall(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)",s)
+    if not parts or "".join(n+u for n,u in parts)!=s.replace(" ",""): return None
+    mult=dict(h=3600,m=60,s=1,ms=.001)
+    return sum(float(n)*mult[u] for n,u in parts)
+
+def fmt_wait(seconds):
+    if seconds is None: return "a little while"
+    s=max(1,math.ceil(seconds))
+    if s<60: return f"{s}s"
+    if s<3600: return f"{math.ceil(s/60)} min"
+    h,m=divmod(math.ceil(s/60),60)
+    return f"{h} h {m} min" if m else f"{h} h"
+
+# ---------------------------------------------------------------- updates ---
+
+def parse_version(tag):
+    m=re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)",str(tag).strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+@dataclass(frozen=True)
+class Update:
+    version: str
+    installer: str
+    checksums: str
+    page: str
+    notes: str = ""
+
+def pick_update(releases,current,skipped=""):
+    """Newest published release (pre-releases count: Nebula ships them) that is
+    newer than `current` and carries the Windows installer."""
+    cur=parse_version(current) or (0,0,0); best=None
+    for r in releases if isinstance(releases,list) else []:
+        if not isinstance(r,dict) or r.get("draft"): continue
+        v=parse_version(r.get("tag_name",""))
+        if not v or v<=cur or (best and v<=best[0]): continue
+        assets={a.get("name"):a.get("browser_download_url") for a in r.get("assets") or [] if isinstance(a,dict)}
+        setup=assets.get("NebulaDesk-Setup-x64.exe"); sums=assets.get("SHA256SUMS.txt")
+        if not (setup and sums and str(setup).startswith("https://github.com/")): continue
+        best=(v,Update("%d.%d.%d"%v,setup,sums,str(r.get("html_url") or ""),str(r.get("body") or "")[:4000]))
+    if not best or best[1].version==str(skipped).lstrip("v"): return None
+    return best[1]
+
+def checksum_for(sums_text,name):
+    for line in str(sums_text).splitlines():
+        parts=line.strip().split()
+        if len(parts)==2 and parts[1].lstrip("*")==name and re.fullmatch(r"[0-9a-fA-F]{64}",parts[0]): return parts[0].lower()
+    return None

@@ -1,6 +1,6 @@
 import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QPoint, QPointF
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
 from nebula.glass import GlassDialog,install_theme,Toggle
@@ -77,6 +77,19 @@ class UITests(unittest.TestCase):
             with mock.patch("nebula.ui.windows.taskbar",return_value=shown):             # back
                 b.reposition(); self.assertTrue(b.isVisible()); self.assertEqual(b.y(),H-44); self.assertTrue(b.mask().isEmpty())
         b.popup.close(); b.close()
+    def test_cursor_spawns_and_flies_home(self):
+        b=self.bar(); b.setGeometry(100,500,280,36); b.show()
+        c=Cursor(DEFAULT.copy()); done=[]
+        c.spawn(b.home_point(),lambda: c.go((400,200),lambda: done.append("arrived")))
+        self.assertTrue(c.isVisible()); self.assertFalse(c.home)
+        QTest.qWait(2600); self.assertEqual(done,["arrived"]); self.assertEqual(c.tip(),QPoint(400,200))
+        c.go_home(lambda: QPointF(b.home_point()),lambda: done.append("home"))
+        QTest.qWait(2600); self.assertEqual(done,["arrived","home"]); self.assertTrue(c.home); self.assertFalse(c.isVisible())
+        c.close(); c.bubble.close(); b.popup.close(); b.close()
+    def test_rate_limit_countdown(self):
+        b=self.bar(); b.cooldown(42)
+        self.assertIn("Groq limit reached",b.entry.placeholderText()); self.assertIn("42s",b.entry.placeholderText())
+        b.busy(True); self.assertIn("thinking",b.entry.placeholderText()); b.busy(False); b.close()
     def test_toggle(self):
         t=Toggle(False); QTest.mouseClick(t,Qt.MouseButton.LeftButton); self.assertTrue(t.isChecked())
     def test_icon_sizes(self):
