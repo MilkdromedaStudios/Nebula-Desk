@@ -91,6 +91,18 @@ def logical_cover(rect,origin,dpr):
     r=x+math.ceil((rect[2]-x)/dpr); b=y+math.ceil((rect[3]-y)/dpr)
     return l,t,max(1,r-l),max(1,b-t)
 
+def pill_height(h):
+    """Visible height of the adopted search pill inside a taskbar slot of
+    height h: slim and centred, like the native box, never touching the
+    screen edge."""
+    if h<=30: return max(1,h-2)
+    return int(min(34,max(26,round(h*.68))))
+
+def covers(rect,monitor,slack=2):
+    """True if rect spans the whole monitor (a full-screen overlay)."""
+    if not rect or not monitor: return False
+    return rect[0]<=monitor[0]+slack and rect[1]<=monitor[1]+slack and rect[2]>=monitor[2]-slack and rect[3]>=monitor[3]-slack
+
 def search_mode(width):
     return "compact" if width<128 else "inline"
 

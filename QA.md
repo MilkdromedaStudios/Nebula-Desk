@@ -30,3 +30,8 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Actions while you use your mouse: keep moving the mouse while Nebula clicks a button in Notepad, Settings, Explorer and Edge. The click should land and your pointer should not jump. Check right-click and double-click fall back to a quick pointer borrow. Switching windows mid-typing stops the typing.
 - API key: save it, quit and relaunch; the key is kept. Repeat after an update and in the portable build.
 - Updater: with an older build installed, Tray → Check for updates finds the newer release and updates silently, then Nebula reopens. Settings and the key are kept. A corrupted download fails its checksum and nothing is installed.
+
+## v0.5.1 checks
+
+- Slim bar: with the native Search box adopted, the Nebula pill is centred, shorter than the taskbar icons and leaves a gap above the bottom of the screen. Check at 100, 125, 150 and 200% scaling, with small taskbar buttons, and with the taskbar at the top. Clicking anywhere in the native Search area, including above and below the pill, still opens Nebula.
+- Screenshots: press Win+Shift+S, then Print Screen, then use Snipping Tool → New. The dimmed overlay covers the bar, with nothing from Nebula drawn on top. The snip shows the bar as it looked beforehand. After the snip, the bar returns within a second. Opening the Snipping Tool editor window does not hide the bar. Repeat with ShareX or Greenshot if installed.

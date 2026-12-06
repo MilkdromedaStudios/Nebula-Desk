@@ -97,6 +97,20 @@ class UITests(unittest.TestCase):
         b=self.bar(); b.cooldown(42)
         self.assertIn("Groq limit reached",b.entry.placeholderText()); self.assertIn("42s",b.entry.placeholderText())
         b.busy(True); self.assertIn("thinking",b.entry.placeholderText()); b.busy(False); b.close()
+    def test_bar_is_slim_on_taskbar(self):
+        b=self.bar(); b.anchored=True; b.setGeometry(100,1032,220,48)
+        p=b.pill(); self.assertLessEqual(p.height(),34); self.assertGreaterEqual(p.top(),7); self.assertLessEqual(p.bottom(),41)
+        b.close(); b.popup.close()
+    def test_steps_aside_for_screenshot_overlay(self):
+        from nebula.ui import Controller
+        class C: pass
+        c=C(); c.bar=self.bar(); c.bar.show(); c.bar.state=("x",)
+        with mock.patch("nebula.ui.windows.capture_overlay",return_value=True), mock.patch("nebula.ui.windows.shell_search_active",return_value=False):
+            self.assertTrue(Controller.check_shell(c))
+        self.assertTrue(c.snipping); self.assertFalse(c.bar.isVisible()); self.assertIsNone(c.bar.state)
+        with mock.patch("nebula.ui.windows.capture_overlay",return_value=False), mock.patch("nebula.ui.windows.shell_search_active",return_value=False):
+            self.assertFalse(Controller.check_shell(c))
+        c.bar.close(); c.bar.popup.close()
     def test_toggle(self):
         t=Toggle(False); QTest.mouseClick(t,Qt.MouseButton.LeftButton); self.assertTrue(t.isChecked())
     def test_icon_sizes(self):

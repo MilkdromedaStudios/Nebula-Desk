@@ -129,6 +129,13 @@ class UpdateTests(unittest.TestCase):
         h="a"*64
         self.assertEqual(checksum_for(f"{h}  NebulaDesk-Setup-x64.exe\n{'b'*64}  other.zip","NebulaDesk-Setup-x64.exe"),h)
         self.assertIsNone(checksum_for("nope","NebulaDesk-Setup-x64.exe"))
+    def test_pill_is_slim_and_off_the_edge(self):
+        for h in (40,48,60,72): self.assertLessEqual(pill_height(h),min(34,h-8))
+        self.assertEqual(pill_height(48),33); self.assertEqual(pill_height(24),22)
+    def test_full_screen_overlay(self):
+        mon=(0,0,1920,1080)
+        self.assertTrue(covers((0,0,1920,1080),mon)); self.assertTrue(covers((-1,-1,3840,1080),mon))
+        self.assertFalse(covers((0,0,1920,1032),mon)); self.assertFalse(covers(None,mon))
     def test_versions(self): self.assertGreater(parse_version("v0.10.0"),parse_version("0.9.9")); self.assertIsNone(parse_version("latest"))
 
 if __name__=="__main__": unittest.main()
