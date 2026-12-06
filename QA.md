@@ -83,3 +83,13 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Memory: Task Manager shows Nebula about 300 MB larger after a spoken reply, and back down five minutes later.
 - Fallback: delete %LOCALAPPDATA%\NebulaDesk\voices while Nebula runs. The next reply uses the Windows voice without an error.
 - Choosing a Windows voice in the list keeps using it even with the natural voice installed.
+
+## v0.10 checks
+
+- Providers: Settings → AI provider shows Groq selected with your existing key (✓ Saved), and nothing changes for current users. Switch to OpenAI, paste a key, press Load: the models list fills and "Automatic" stays. Save and ask something. Tray → Last reply ends with "OpenAI: 1 request · …".
+- Tray → AI provider lists only the providers you've set up, with a check on the active one. Switching shows "Now using …" and clears any limit countdown.
+- Custom: press ＋, name it, enter an http:// address on the internet. Saving refuses it and asks for https. http://localhost and LAN addresses are accepted. Remove deletes it and its key.
+- Ollama: with Ollama running and a model pulled, pick Ollama (no key field), Load, choose the model, and ask. Screen model *None* reads the screen with OCR only.
+- A text-only model with screen vision on: the first request retries without the screenshot and still answers.
+- Voice input with DeepSeek active and a Groq key saved: transcription still works. With no Groq or OpenAI key, the mic explains why.
+- Cursor: the new arrow is small and sharp at 100%, 150% and 200% scaling. Each style looks right on light and dark windows. Custom colors: pick both colors, and the preview, the arrow and its trail use them. Users upgrading from the old default size move to 28 px; custom sizes are kept.

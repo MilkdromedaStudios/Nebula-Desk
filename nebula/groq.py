@@ -1,14 +1,16 @@
-"""Groq API basics shared by the agent and its tools, plus a usage meter fed
-by Groq's own rate-limit headers."""
+"""API basics shared by the agent and its tools (Groq by default, or whichever
+OpenAI-compatible provider is active), plus a usage meter fed by the
+provider's own rate-limit headers."""
 import threading
 from .core import parse_wait, fmt_wait
 BASE="https://api.groq.com/openai/v1"
+active={"name":"Groq"}   # display name of the provider in use, for messages
 
 class RateLimited(RuntimeError):
-    """Groq's free-plan limit was hit; `wait` is seconds until it resets (or None)."""
+    """The provider's rate limit was hit; `wait` is seconds until it resets (or None)."""
     def __init__(self,wait=None):
         self.wait=wait
-        super().__init__("Groq rate limit reached. Try again in "+fmt_wait(wait)+".")
+        super().__init__(active["name"]+" rate limit reached. Try again in "+fmt_wait(wait)+".")
 
 def _int(v):
     try: return int(float(v))
@@ -34,7 +36,7 @@ class Usage:
     def summary(self):
         with self.lock: r,t=self.requests,self.tokens
         if not r: return ""
-        return f"Groq: {r} request{'s' if r!=1 else ''}"+(f" · {t:,} tokens" if t else "")
+        return f"{active['name']}: {r} request{'s' if r!=1 else ''}"+(f" · {t:,} tokens" if t else "")
     def left(self,model):
         """'812 of 1,000 requests left today' for a model, if Groq told us."""
         m=self.models.get(model) or {}
@@ -45,9 +47,11 @@ usage=Usage()
 
 def check(r):
     usage.record(r)
-    if r.status_code==401: raise RuntimeError("Groq rejected your API key. Open Settings.")
+    name=active["name"]
+    if r.status_code in (401,403): raise RuntimeError(f"{name} rejected your API key. Open Settings → AI provider.")
     if r.status_code==429:
         h=r.headers
         wait=next((w for w in (parse_wait(h.get(k)) for k in ("retry-after","x-ratelimit-reset-requests","x-ratelimit-reset-tokens")) if w is not None),None)
         raise RateLimited(wait)
-    if not r.ok: raise RuntimeError(f"Groq HTTP {r.status_code}. Check model access and limits.")
+    if r.status_code==404: raise RuntimeError(f"{name} doesn't have that model (or the server address is wrong). Check Settings → AI provider.")
+    if not r.ok: raise RuntimeError(f"{name} HTTP {r.status_code}. Check model access and limits.")

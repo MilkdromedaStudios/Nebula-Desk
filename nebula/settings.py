@@ -1,13 +1,14 @@
-import json, os, sys, subprocess
+import json, os, re, sys, subprocess
 from pathlib import Path
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NebulaDesk"
 CONFIG=ROOT/"settings.json"
-DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
+DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,cursor_style="nebula",cursor_fill="#8b5cf6",cursor_outline="#ffffff",size=28,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None,provider="groq",providers=[])
 def load():
     try:
         d=json.loads(CONFIG.read_text(encoding="utf-8"))
         if not isinstance(d,dict): return DEFAULT.copy()
         c=DEFAULT|d
+        if "cursor_style" not in d and d.get("size")==38: c["size"]=28   # the old default: move to the new, smaller arrow
         for k,lo,hi in (("size",20,100),("speed",150,2500),("width",150,500)):
             c[k]=max(lo,min(hi,int(c[k])))
         if c["mode"] not in ("auto","manual","floating"): c["mode"]="auto"
@@ -19,6 +20,11 @@ def load():
         if not isinstance(c["voice_lang"],str) or len(c["voice_lang"])>3: c["voice_lang"]=""
         if c["talk"] not in ("off","voice","always"): c["talk"]="voice"
         if not isinstance(c["tts_voice"],str): c["tts_voice"]=""
+        if c["cursor_style"] not in ("nebula","white","black","custom"): c["cursor_style"]="nebula"
+        for k in ("cursor_fill","cursor_outline"):
+            if not isinstance(c[k],str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",c[k]): c[k]=DEFAULT[k]
+        if not isinstance(c["provider"],str) or not re.fullmatch(r"[a-z0-9-]{1,40}",c["provider"]): c["provider"]="groq"
+        if not isinstance(c["providers"],list): c["providers"]=[]
         c["tts_rate"]=max(-5,min(5,int(c["tts_rate"]))) if isinstance(c["tts_rate"],(int,float)) and not isinstance(c["tts_rate"],bool) else 0
         return c
     except (OSError,ValueError,TypeError): return DEFAULT.copy()
@@ -26,6 +32,14 @@ def save(c):
     ROOT.mkdir(parents=True,exist_ok=True)
     t=CONFIG.with_suffix(".tmp"); t.write_text(json.dumps(c,indent=2),encoding="utf-8"); t.replace(CONFIG)
 KEYFILE=ROOT/"groq.key"
+
+def _keyfile(pid):
+    return KEYFILE if pid=="groq" else ROOT/"keys"/f"{pid}.key"
+def _account(pid):
+    return "groq" if pid=="groq" else f"api:{pid}"
+def _pid(pid):
+    if not re.fullmatch(r"[a-z0-9-]{1,40}",pid or ""): raise ValueError("bad provider id")
+    return pid
 
 def _dpapi(data,protect):
     """Windows DPAPI: encrypt/decrypt bytes for the current Windows user only."""
@@ -41,35 +55,36 @@ def _dpapi(data,protect):
     try: return C.string_at(out.pbData,out.cbData)
     finally: C.windll.kernel32.LocalFree(out.pbData)
 
-def get_key():
-    """Saved Groq key: DPAPI file first, then Windows Credential Manager."""
+def get_key(pid="groq"):
+    """Saved API key for a provider: DPAPI file first, then Windows Credential Manager."""
+    pid=_pid(pid); f=_keyfile(pid)
     try:
-        if sys.platform=="win32" and KEYFILE.exists():
-            k=_dpapi(KEYFILE.read_bytes(),False).decode("utf-8")
+        if sys.platform=="win32" and f.exists():
+            k=_dpapi(f.read_bytes(),False).decode("utf-8")
             if k: return k
     except Exception: pass
     try:
         import keyring
-        return keyring.get_password("NebulaDesk","groq") or ""
+        return keyring.get_password("NebulaDesk",_account(pid)) or ""
     except Exception: return ""
 
-def set_key(value):
+def set_key(value,pid="groq"):
     """Persist the key so it survives restarts and updates. Raises only if no
     store worked at all."""
-    value=(value or "").strip(); stored=False; err=None
+    value=(value or "").strip(); stored=False; err=None; pid=_pid(pid); f=_keyfile(pid)
     if sys.platform=="win32":
         try:
-            ROOT.mkdir(parents=True,exist_ok=True)
+            f.parent.mkdir(parents=True,exist_ok=True)
             if value:
-                t=KEYFILE.with_suffix(".tmp"); t.write_bytes(_dpapi(value.encode("utf-8"),True)); t.replace(KEYFILE)
-            elif KEYFILE.exists(): KEYFILE.unlink()
+                t=f.with_suffix(".tmp"); t.write_bytes(_dpapi(value.encode("utf-8"),True)); t.replace(f)
+            elif f.exists(): f.unlink()
             stored=True
         except Exception as e: err=e
     try:
         import keyring
-        if value: keyring.set_password("NebulaDesk","groq",value)
+        if value: keyring.set_password("NebulaDesk",_account(pid),value)
         else:
-            try: keyring.delete_password("NebulaDesk","groq")
+            try: keyring.delete_password("NebulaDesk",_account(pid))
             except Exception: pass
         stored=True
     except Exception as e: err=err or e
