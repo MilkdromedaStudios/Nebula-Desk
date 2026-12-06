@@ -376,7 +376,7 @@ def parse_wait(value):
 
 def fmt_wait(seconds):
     if seconds is None: return "a little while"
-    s=max(1,math.ceil(seconds))
+    s=max(1,math.ceil(seconds-1e-3))   # monotonic()+n-monotonic() can be n+1e-9 on Windows
     if s<60: return f"{s}s"
     if s<3600: return f"{math.ceil(s/60)} min"
     h,m=divmod(math.ceil(s/60),60)

@@ -111,6 +111,7 @@ class WaitTests(unittest.TestCase):
         for bad in [None,"soon","5 apples"]: self.assertIsNone(parse_wait(bad))
     def test_format(self):
         self.assertEqual(fmt_wait(7.2),"8s"); self.assertEqual(fmt_wait(179.5),"3 min"); self.assertEqual(fmt_wait(3720),"1 h 2 min")
+        self.assertEqual(fmt_wait(42+1e-9),"42s"); self.assertEqual(fmt_wait(42.01),"43s")   # float noise from monotonic()
 
 class UpdateTests(unittest.TestCase):
     def rel(self,tag,draft=False,assets=True):
