@@ -401,3 +401,38 @@ class Microphone:
             self.wm.waveInReset(self.h)
             for h in self.hdrs: self.wm.waveInUnprepareHeader(self.h,C.byref(h),size)
         finally: self.wm.waveInClose(self.h)
+
+# ------------------------------------------------------------ voice reply ---
+
+class Speaker:
+    """Windows' built-in text-to-speech (SAPI): offline, free, no API quota."""
+    def __init__(self): self.v=None; self.ok=WIN
+    def _voice(self):
+        if self.v is None:
+            import comtypes.client
+            self.v=comtypes.client.CreateObject("SAPI.SpVoice",dynamic=True)
+        return self.v
+    def voices(self):
+        if not WIN: return []
+        try:
+            tokens=self._voice().GetVoices(); return [tokens.Item(i).GetDescription() for i in range(tokens.Count)]
+        except Exception: return []
+    def speak(self,text,voice="",rate=0):
+        """Speak asynchronously, replacing anything already being said."""
+        if not WIN or not text: return
+        try:
+            v=self._voice()
+            if voice:
+                tokens=v.GetVoices()
+                for i in range(tokens.Count):
+                    if tokens.Item(i).GetDescription()==voice: v.Voice=tokens.Item(i); break
+            v.Rate=max(-10,min(10,int(rate))); v.Speak(text,1|2|16)   # async | purge | plain text
+        except Exception: self.ok=False
+    def speaking(self):
+        if not WIN or self.v is None: return False
+        try: return self.v.Status.RunningState==2
+        except Exception: return False
+    def stop(self):
+        if WIN and self.v is not None:
+            try: self.v.Speak("",1|2)
+            except Exception: pass

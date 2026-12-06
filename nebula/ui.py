@@ -11,8 +11,9 @@ from . import settings, windows, brand, updater, skills, __version__
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
-                   POINTER_ACTIONS, pill_height, logical_point, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
+                   POINTER_ACTIONS, pill_height, logical_point, speakable, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
 from .agent import Agent, RateLimited
+from .groq import usage
 from .skins import read_skin
 from .glass import (STYLE, GlassDialog, draw_panel, draw_shadow, question, warning, Toggle, card, setting_row,
                     divider, buttons, ACCENT, MUTED, SUBTLE, TEXT, SHADOW)
@@ -94,7 +95,8 @@ class Cursor(QWidget):
         self.bubble = Bubble()
         self.fade = QPropertyAnimation(self.bubble, b"windowOpacity", self); self.fade.setDuration(160); self.fade.finished.connect(self.faded)
         self.typing = QTimer(self); self.typing.setInterval(16); self.typing.timeout.connect(self.type_next)
-        self.hold = QTimer(self); self.hold.setSingleShot(True); self.hold.timeout.connect(self.dismiss)
+        self.hold = QTimer(self); self.hold.setSingleShot(True); self.hold.timeout.connect(self.hold_done)
+        self.say = None; self.saying = None   # set by the controller when Nebula talks back
         self.frame_timer = QTimer(self); self.frame_timer.setSingleShot(True); self.frame_timer.timeout.connect(self.next_frame)
         self.anim = QTimer(self); self.anim.setTimerType(Qt.TimerType.PreciseTimer); self.anim.setInterval(16); self.anim.timeout.connect(self.tick)
         self.clock = QElapsedTimer(); self.clock.start(); self.last = 0.0
@@ -285,6 +287,11 @@ class Cursor(QWidget):
         if not b.isVisible(): b.setWindowOpacity(0.0); b.show(); self.fade.setStartValue(0.0); self.fade.setEndValue(1.0); self.fade.start()
         else: b.setWindowOpacity(1.0)
         b.update(); self.update(); self.wake(); self.typing.start()
+        if self.say and not persistent: self.say(text)
+    def hold_done(self):
+        """Keep the bubble up until Nebula has finished saying it."""
+        if self.saying and self.saying(): self.hold.start(120)
+        else: self.dismiss()
     def type_next(self):
         self.count = min(len(self.full), self.count + max(1, math.ceil(len(self.full) / 90)))
         self.bubble.shown = self.full[:self.count]; self.bubble.update()
@@ -802,6 +809,10 @@ class Preferences(GlassDialog):
         s.addWidget(setting_row("Groq API key", saved + '<a style="color:#c4b5fd;text-decoration:none" href="https://console.groq.com/keys">Get a free key ↗</a>', self.key))
         s.itemAt(s.count() - 1).widget().findChildren(QLabel)[1].setOpenExternalLinks(True)
         s.addWidget(divider())
+        left = usage.left(getattr(app, "last_model", ""))
+        s.addWidget(setting_row("Groq usage", (left + ". " if left else "Shown after your next request. ") +
+            "Tray → Last reply shows what each answer used.", QLabel("")))
+        s.addWidget(divider())
         self.vision_toggle = Toggle(c["screen"]); s.addWidget(setting_row("Screen vision", "Lets Nebula see your screen to point at things. A small model checks each request first, so it only looks when needed.", self.vision_toggle))
         s.addWidget(divider())
         self.ocr = Toggle(c["ocr"]); s.addWidget(setting_row("Local text detection", "On-device OCR for more precise pointing.", self.ocr))
@@ -830,6 +841,22 @@ class Preferences(GlassDialog):
         for code, name in LANGUAGES: self.voice_lang.addItem(name, code)
         self.voice_lang.setCurrentIndex(max(0, self.voice_lang.findData(c["voice_lang"])))
         s.addWidget(setting_row("Language", "Auto-detect works for most people; picking yours is a little faster and more accurate.", self.voice_lang))
+        s.addWidget(divider())
+        self.talk = QComboBox(); self.talk.setFixedWidth(190)
+        for code, name in (("voice", "When I talk to it"), ("always", "Always"), ("off", "Off")): self.talk.addItem(name, code)
+        self.talk.setCurrentIndex(max(0, self.talk.findData(c["talk"])))
+        s.addWidget(setting_row("Talk back", "Nebula reads its replies aloud with a Windows voice: free, offline, no Groq usage. Esc stops it.", self.talk))
+        s.addWidget(divider())
+        speaker = getattr(app, "speaker", None)
+        self.tts_voice = QComboBox(); self.tts_voice.setFixedWidth(190); self.tts_voice.addItem("Windows default", "")
+        for name in (speaker.voices() if speaker else []): self.tts_voice.addItem(name, name)
+        self.tts_voice.setCurrentIndex(max(0, self.tts_voice.findData(c["tts_voice"])))
+        self.tts_rate = QSpinBox(); self.tts_rate.setRange(-5, 5); self.tts_rate.setValue(c["tts_rate"]); self.tts_rate.setFixedWidth(70)
+        test = QPushButton("Test"); test.setObjectName("ghost")
+        test.clicked.connect(lambda: speaker and speaker.speak("Hi, I'm Nebula. This is how I'll sound.", self.tts_voice.currentData() or "", self.tts_rate.value() * 2))
+        s.addWidget(setting_row("Voice", "Add more in Windows Settings → Time & language → Speech.", self.tts_voice))
+        s.addWidget(divider())
+        s.addWidget(setting_row("Speaking speed", "−5 slowest, 0 normal, 5 fastest.", [self.tts_rate, test]))
         s = section("Cursor")
         self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("Nebula pointer (default)")
         pick = QPushButton("Browse"); pick.clicked.connect(self.pick); reset = QPushButton("Reset"); reset.setObjectName("ghost"); reset.clicked.connect(self.skin.clear)
@@ -902,7 +929,8 @@ class Preferences(GlassDialog):
                      size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
                      web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked(),
-                     voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "")
+                     voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "",
+                     talk=self.talk.currentData() or "voice", tts_voice=self.tts_voice.currentData() or "", tts_rate=self.tts_rate.value())
             settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
         self.app.cfg.update(c); self.app.key = self.key.text().strip(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
@@ -918,6 +946,7 @@ class Controller(QObject):
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
         self.status = ""; self.hovering = False; self.box = None
         self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
+        self.speaker = windows.Speaker(); self.via_voice = False; self.talking = False; self.last_model = ""
         self.update = None; self.updating = False; self.notified_version = ""
         try: self.cursor = Cursor(self.cfg)
         except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
@@ -966,6 +995,7 @@ class Controller(QObject):
         """16 ms: follow taskbar slides; Esc stops actions."""
         if self.acting and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
         if self.listening and windows.escape_down(): self.voice_cancel = True; self.voice_stop.set()
+        if self.talking and not self.busy and self.speaker.speaking() and windows.escape_down(): self.speaker.stop()
         fg = windows.foreground_raw()
         if fg != self.last_fg: self.last_fg = fg; self.check_shell()   # react to Start or a snip within a frame
         if self.hidden or self.capturing or self.shell_open: return
@@ -1037,7 +1067,15 @@ class Controller(QObject):
     def retreat(self):
         """Task over (or Groq needs a rest): fly home and disappear into the bar."""
         if self.busy or self.hidden: return
+        self.talk_mode(False)   # the next unprompted bubble only talks in "Always" mode
         self.cursor.go_home(self.home, self.bar.absorb)
+    def talk_mode(self, via_voice):
+        """Talk back when the user spoke to Nebula (or always, if chosen)."""
+        mode = self.cfg.get("talk", "voice")
+        self.talking = mode == "always" or (mode == "voice" and via_voice)
+        c = self.cfg
+        self.cursor.say = (lambda t: self.speaker.speak(speakable(t), c.get("tts_voice", ""), c.get("tts_rate", 0) * 2)) if self.talking else None
+        self.cursor.saying = self.speaker.speaking if self.talking else None
 
     # --------------------------------------------------------- commands ---
     def focus_input(self):
@@ -1049,7 +1087,9 @@ class Controller(QObject):
         """Click the mic (or Ctrl+Alt+V) to talk; click again, pause, or Esc to
         finish. Audio is recorded only while listening and sent to Groq Whisper."""
         if self.listening: self.voice_stop.set(); return   # second press: finish now
+        self.speaker.stop()                                 # never record Nebula's own voice
         if self.busy or self.capturing: return
+        usage.begin()
         if not self.cfg.get("voice", True): self.toast("Voice input is off. Turn it on in Settings → Voice."); return
         if not self.key: self.open_settings(); return
         if self.hidden: self.hidden = False; self.bar.state = None; self.layout()
@@ -1083,11 +1123,12 @@ class Controller(QObject):
     def voice_text(self, text):
         self.listening = False; self.bar.set_listening("")
         if not text: return
-        self.bar.reposition(); self.bar.focus_input(); self.bar.entry.setText(text)
+        self.via_voice = True; self.bar.reposition(); self.bar.focus_input(); self.bar.entry.setText(text)
         if self.cfg.get("voice_send", True): QTimer.singleShot(150, self.bar.submit)   # same routing as typing + Enter
     def voice_failed(self, msg):
-        self.listening = False; self.bar.set_listening(""); self.toast(msg, hold=3600)
+        self.listening = False; self.bar.set_listening(""); self.talk_mode(True); self.toast(msg, hold=3600)
     def run_result(self, r):
+        self.talk_mode(self.via_voice); self.via_voice = False
         try:
             if r.kind == "app": windows.launch(r.payload); self.toast(f"Opening {r.title}")
             elif r.kind == "setting": windows.open_uri(r.payload); self.toast(f"Opening {r.title} settings")
@@ -1123,6 +1164,8 @@ class Controller(QObject):
     def submit(self, prompt):
         if self.busy: return
         if not self.key: self.bar.entry.setText(prompt); self.open_settings(); return
+        if not self.via_voice: usage.begin()   # a spoken request also counts its transcription
+        self.speaker.stop(); self.talk_mode(self.via_voice); self.via_voice = False
         self.box = None; self.busy = True; self.bar.busy(True); self.cursor.clear(); self.capture_rect = None; self.stop_action.setEnabled(True)
         self.allow = bool(self.cfg["actions"] and wants_action(prompt))
         self.target_fg = self.prev_fg
@@ -1174,7 +1217,10 @@ class Controller(QObject):
         if plan.sources: self.last_reply += "\n\nSources:\n" + "\n".join("• " + u for u in plan.sources)
         self.total = len(self.steps); self.clicked = False
         self.history = (self.history + [dict(user=self.pending, assistant=self.last_reply[:1200])])[-4:]
-        self.tray.setToolTip("Nebula Desk · " + model)
+        cost = usage.summary(); self.last_model = model
+        if cost: self.last_reply += "\n\n" + cost
+        left = usage.left(model)
+        self.tray.setToolTip("Nebula Desk · " + model + (f"\n{left}" if left else ""))
         if note: self.tray.showMessage("Nebula Desk", note)
         if self.last_code: self.tray.showMessage("Code ready", "Open Last reply / code from the tray to review and copy.")
         self.out(self.play)
@@ -1234,6 +1280,7 @@ class Controller(QObject):
         self.cursor.clear(); self.finish()
         self.out(lambda: self.cursor.message(text, self.retreat, hold=2600, badge=badge))
     def abort(self, text="Stopped."):
+        self.speaker.stop()
         if not self.busy: return
         self.steps = []; self.acting = False; self.say_and_leave(text)
     def finish(self):

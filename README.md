@@ -68,6 +68,20 @@ Click the mic at the right of the search bar, or press **Ctrl+Alt+V** from anywh
 - If nobody speaks within about 7 seconds, nothing is uploaded, and Nebula suggests checking the microphone.
 - Settings → Voice has three options. **Send when I stop talking** can be turned off so your words wait in the bar for you to edit first. **Language** can be set if auto-detect mishears you. Voice can also be turned off completely.
 
+### Talk back
+
+When you talk to Nebula, it answers out loud too, using a built-in Windows voice. That's free, works offline and uses none of your Groq limit. Each bubble stays up until Nebula has finished saying it. Esc stops it talking. Settings → Voice → **Talk back** can be set to *When I talk to it* (the default), *Always* or *Off*. You can also pick the voice and the speaking speed there, with a Test button. To add more voices, go to Windows Settings → Time & language → Speech.
+
+## Making your Groq limit last
+
+Nebula keeps the number of Groq requests and tokens per answer low:
+
+- **Each answer shows its cost.** Tray → Last reply ends with something like "Groq: 2 requests · 3,100 tokens". When Groq reports it, the tray tooltip and Settings → Groq usage show how many requests you have left today. Steps you see on screen aren't requests: an answer with six steps is still one request.
+- **Free web search first.** Nebula searches DuckDuckGo first, then Groq's own browser search, then Wikipedia. Groq's search runs a second model over whole web pages, which is the biggest single use of your limit, so it's only a fallback.
+- **Less to send.** The screenshot is 1280 px instead of 1920 px, which roughly halves its cost. Search results, pages, app control lists, OCR text and earlier turns are all trimmed. Nebula is told each tool call costs you, and makes at most 2 calls per round and 3 rounds.
+- **Less reserved.** gpt-oss models run with low reasoning effort. Each answer reserves 1,500 output tokens, or 4,096 when you ask for code, instead of 4,096 every time. Groq counts reserved tokens against your per-minute limit.
+- **Earlier changes still apply.** The screen is only looked at when it's needed, the model list is cached, and voice replies never touch Groq.
+
 ## Knows what day it is
 
 Every request includes today's date and time. Nebula knows it's 2026, not the year its training data stops, and treats "latest", "best", ranking, news and price questions as things to look up rather than answer from memory.
@@ -117,6 +131,6 @@ Designed for stable and Insider Beta Windows builds using documented Win32 calls
 
 ## Privacy
 
-With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to Groq (or DuckDuckGo or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to Groq when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. Voice: audio is recorded only while the mic is lit and is sent to Groq for transcription. Nothing is kept on this PC. The update check sends an anonymous request to the GitHub API.
+With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to Groq (or DuckDuckGo or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to Groq when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. Voice: audio is recorded only while the mic is lit and is sent to Groq for transcription. Nothing is kept on this PC. Spoken replies are made on this PC by Windows and sent nowhere. The update check sends an anonymous request to the GitHub API.
 
 See LICENSE.

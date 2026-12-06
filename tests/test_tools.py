@@ -210,3 +210,46 @@ class Today(unittest.TestCase):
         sent = post.call_args.kwargs["json"]["messages"]
         self.assertEqual(json.loads(sent[1]["content"])["today"]["year"], dt.datetime.now().year)
         self.assertIn("never assume an earlier year", sent[0]["content"])
+
+class Savings(unittest.TestCase):
+    def test_gpt_oss_low_reasoning_and_small_budget(self):
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), mock.patch("nebula.agent.requests.post", return_value=reply(FINAL)) as post:
+            Agent().ask("k", "what's the capital of france", None, [dict(user="x" * 900, assistant="y" * 900)] * 5, False)
+            sent = post.call_args.kwargs["json"]
+            self.assertEqual(sent["reasoning_effort"], "low"); self.assertEqual(sent["max_completion_tokens"], 1500)
+            turns = json.loads(sent["messages"][1]["content"])["previous_turns"]
+            self.assertEqual(len(turns), 3); self.assertLessEqual(len(turns[0]["assistant"]), 400)
+            Agent().ask("k", "write a python script that renames files", None, (), False)
+            self.assertEqual(post.call_args.kwargs["json"]["max_completion_tokens"], 4096)
+    def test_screenshot_is_downscaled(self):
+        import base64, io
+        from PIL import Image
+        buf = io.BytesIO(); Image.new("RGB", (3840, 2160), "white").save(buf, "PNG")
+        vision = Resp({"data": [{"id": "qwen/qwen3.8-27b"}]})
+        with mock.patch("nebula.agent.requests.get", return_value=vision), mock.patch("nebula.agent.requests.post", return_value=reply(FINAL)) as post:
+            Agent().ask("k", "what's this", buf.getvalue(), (), False)
+        url = post.call_args.kwargs["json"]["messages"][1]["content"][1]["image_url"]["url"]
+        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).size, (1280, 720))
+        self.assertNotIn("reasoning_effort", post.call_args.kwargs["json"])   # only for gpt-oss
+    def test_free_search_first(self):
+        b = Toolbox("k"); b.models = {"openai/gpt-oss-20b"}
+        html = '<a class="result__a" href="https://example.com/">Ex</a><a class="result__snippet" href="x">Snip</a>'
+        with mock.patch("nebula.tools.requests.post", return_value=Resp(text=html)) as post:
+            b.run("web_search", '{"query":"x"}')
+        self.assertEqual(post.call_count, 1); self.assertIn("duckduckgo", post.call_args.args[0])
+    def test_usage_meter(self):
+        from nebula.groq import Usage
+        u = Usage()
+        u.record(Resp({"data": []}))   # /models: not a Groq request against the limits
+        u.record(Resp({"model": "openai/gpt-oss-20b", "choices": [], "usage": {"total_tokens": 1200}},
+                      headers={"x-ratelimit-limit-requests": "1000", "x-ratelimit-remaining-requests": "812"}))
+        u.record(Resp({"text": "hi"}))
+        self.assertEqual(u.summary(), "Groq: 2 requests · 1,200 tokens")
+        self.assertEqual(u.left("openai/gpt-oss-20b"), "812 of 1,000 requests left today"); self.assertEqual(u.left("other"), "")
+        u.begin(); self.assertEqual(u.summary(), "")
+
+class Speech(unittest.TestCase):
+    def test_speakable(self):
+        self.assertEqual(speakable("Open **Format** → Word Wrap (e2). See https://x.com/a and `ctrl+s`."), "Open Format then Word Wrap. See and ctrl+s.")
+        self.assertEqual(speakable("Code:\n```py\nprint(1)\n```\nDone"), "Code: Done")
+        self.assertTrue(speakable("word " * 400).endswith("...")); self.assertLessEqual(len(speakable("word " * 400)), 604)

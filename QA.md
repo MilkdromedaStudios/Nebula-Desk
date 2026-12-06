@@ -64,3 +64,12 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - "Send when I stop talking" off: the words stay in the bar, focused, for editing.
 - Language: set it to Español and speak Spanish. The transcript is accurate.
 - Date: ask "what year is it?" and "what's the latest version of Python?". Nebula says 2026 and, with web search on, searches for the current version.
+
+## v0.8 checks
+
+- Talk back: ask a question by voice. Nebula reads each bubble aloud, and each bubble stays up until it has finished speaking. A typed question stays silent with *When I talk to it*, and is spoken with *Always*. *Off* is always silent.
+- Esc while Nebula is speaking stops it at once. Pressing the mic while it's speaking stops the speech before listening, so Nebula never hears itself.
+- Voice and speed: pick another voice and speed and press Test, then save. Replies use them. Uninstalling a selected voice falls back to the default without an error.
+- Speech text: replies with links, `code` or bold are read naturally, with no URLs read out.
+- Usage: after an answer, Tray → Last reply ends with "Groq: N requests · N tokens". The tray tooltip and Settings → Groq usage show the requests left today.
+- Rate limit: a run of ten web-search questions uses noticeably fewer tokens than v0.7.0. Compare the Groq console's usage page.
