@@ -163,6 +163,7 @@ class Cursor(QWidget):
         self.pointer = None
         _, _, self.accents = brand.cursor_colors(self.cfg)
         self.schedule_frame()
+        self.wake()
         self.update()
     def now(self): return self.clock.elapsed() / 1000.0
     def tip(self): return self.tipf.toPoint()

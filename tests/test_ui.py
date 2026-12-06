@@ -76,6 +76,11 @@ class UITests(unittest.TestCase):
         cursor.go_home(QPoint(200, 200), lambda: finished.append("home"))
         self.assertEqual(finished, ["spawned", "arrived", "home"])
         self.assertFalse(cursor.isVisible())
+        cursor.spawn(QPoint(200, 200))
+        cursor.set_state("thinking")
+        cursor.cfg["reduce_motion"] = False
+        cursor.reload()
+        self.assertTrue(cursor.anim.isActive())
     def test_follows_autohide_taskbar(self):
         g=QGuiApplication.primaryScreen().geometry(); W,H=g.width(),g.height()
         mon=(0,0,W,H); shown=(0,H-48,W,H); search=(100,H-44,350,H-4)
