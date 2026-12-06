@@ -1,17 +1,17 @@
-import math, os, sys, threading, time
+import math, os, random, sys, threading, time
 from urllib.parse import quote_plus
 from PySide6.QtCore import (Qt, QObject, Signal, QTimer, QPoint, QPointF, QRect, QRectF, QPropertyAnimation,
-                            QEasingCurve, QBuffer, QIODevice, QAbstractNativeEventFilter, QEvent, QUrl, QFileInfo, QSize)
+                            QEasingCurve, QElapsedTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, QEvent, QUrl, QFileInfo, QSize)
 from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRegion, QFont, QFontMetrics,
-                           QDesktopServices, QFontDatabase, QPainterPath, QLinearGradient)
+                           QDesktopServices, QFontDatabase, QPainterPath, QLinearGradient, QRadialGradient)
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
                                QFileIconProvider)
-from . import settings, windows, brand
+from . import settings, windows, brand, updater, __version__
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
-                   POINTER_ACTIONS)
-from .agent import Agent
+                   POINTER_ACTIONS, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
+from .agent import Agent, RateLimited
 from .skins import read_skin
 from .glass import (STYLE, GlassDialog, draw_panel, draw_shadow, question, warning, Toggle, card, setting_row,
                     divider, buttons, ACCENT, MUTED, SUBTLE, TEXT, SHADOW)
@@ -27,6 +27,10 @@ class Bridge(QObject):
     discovered = Signal(object)
     apps = Signal(object)
     acted = Signal(str)
+    limited = Signal(object)
+    update_found = Signal(object)
+    update_progress = Signal(int)
+    update_ready = Signal(str)
 
 
 def overlay(w):
@@ -73,30 +77,38 @@ class Bubble(QWidget):
 
 
 class Cursor(QWidget):
-    """Nebula's own pointer. Never moves the real mouse by itself."""
+    """Nebula's own animated pointer. It lives in the search bar: it pops out
+    for a task, flies on curved paths with a comet trail, and spirals back
+    into the bar when done. It never needs the user's real mouse."""
+    SIZE = 300
     def __init__(self, cfg):
         super().__init__(None, PASSIVE); overlay(self)
         self.cfg = cfg; self.frames = []; self.index = 0; self.pointer = None; self.dpr = 0
         self.state = "idle"; self.phase = 0.0; self.ripple = None; self.tag = False
         self.bubble = Bubble()
         self.fade = QPropertyAnimation(self.bubble, b"windowOpacity", self); self.fade.setDuration(160); self.fade.finished.connect(self.faded)
-        self.motion = QPropertyAnimation(self, b"pos", self); self.motion.setEasingCurve(QEasingCurve.Type.InOutCubic); self.motion.finished.connect(self.arrived)
         self.typing = QTimer(self); self.typing.setInterval(16); self.typing.timeout.connect(self.type_next)
         self.hold = QTimer(self); self.hold.setSingleShot(True); self.hold.timeout.connect(self.dismiss)
         self.frame_timer = QTimer(self); self.frame_timer.setSingleShot(True); self.frame_timer.timeout.connect(self.next_frame)
-        self.anim = QTimer(self); self.anim.setInterval(16); self.anim.timeout.connect(self.tick)
-        self.callback = None; self.after = None; self.out = False; self.persistent = False; self.full = ""; self.count = 0
+        self.anim = QTimer(self); self.anim.setTimerType(Qt.TimerType.PreciseTimer); self.anim.setInterval(16); self.anim.timeout.connect(self.tick)
+        self.clock = QElapsedTimer(); self.clock.start(); self.last = 0.0
+        self.after = None; self.out = False; self.persistent = False; self.full = ""; self.count = 0
+        # motion state (global, logical coordinates)
+        self.tipf = QPointF(0, 0); self.flight = None; self.scale = 1.0; self.grow = None; self.spin = 0.0
+        self.tilt = 0.0; self.stretch = 1.0; self.land = None; self.trail = []; self.sparks = []; self.home = False
+        self.resize(self.SIZE, self.SIZE); self.hot = QPoint(self.SIZE // 2, self.SIZE // 2)
         self.reload()
 
-    # geometry: the widget is bigger than the pointer so glow, ripple and the
-    # name tag fit; `hot` is where the pointer tip sits inside the widget.
+    # ---------------------------------------------------------- basics ---
     def reload(self):
         self.frame_timer.stop(); self.frames = read_skin(self.cfg["cursor_path"], self.cfg["size"]); self.index = len(self.frames) - 1
-        self.length = max(12, round(self.cfg["size"] * .62)); m = round(self.length * 1.1)
-        self.hot = QPoint(m, m); self.resize(m + self.length + 96, m + self.length + 16)
-        self.pointer = None; self.next_frame() if self.frames else self.update()
-    def tip(self): return self.pos() + self.hot
-    def place(self, point): self.move(QPoint(*point) - self.hot)
+        self.length = max(12, round(self.cfg["size"] * .62)); self.pointer = None
+        self.next_frame() if self.frames else self.update()
+    def now(self): return self.clock.elapsed() / 1000.0
+    def tip(self): return self.tipf.toPoint()
+    def place(self, point):
+        self.tipf = QPointF(*point) if not isinstance(point, (QPoint, QPointF)) else QPointF(point)
+        self.move(self.tipf.toPoint() - self.hot)
     def render(self):
         dpr = self.devicePixelRatioF() or 1.0
         if self.pointer is None or dpr != self.dpr:
@@ -106,55 +118,150 @@ class Cursor(QWidget):
         self.index = (self.index + 1) % len(self.frames); self.update()
         if len(self.frames) > 1: self.frame_timer.start(self.frames[self.index][1])
     def set_state(self, state):
-        self.state = state; self.tag = state in ("thinking", "acting", "idle-busy")
-        self.ensure_anim(); self.update()
-    def ensure_anim(self):
-        on = self.state in ("thinking", "acting") or self.ripple is not None
-        if on and not self.anim.isActive(): self.anim.start()
-        elif not on: self.anim.stop()
+        self.state = state; self.tag = state in ("thinking", "acting"); self.wake(); self.update()
+    def wake(self):
+        if self.isVisible() and not self.anim.isActive(): self.last = self.now(); self.anim.start()
+    def showEvent(self, e): super().showEvent(e); self.wake()
+    def hideEvent(self, e): super().hideEvent(e); self.anim.stop()
+
+    # ------------------------------------------------------ animations ---
+    def burst(self, at, n=14, speed=260, colors=(brand.LILAC, brand.CYAN, brand.PINK, "#ffffff")):
+        for i in range(n):
+            a = random.uniform(0, math.tau); v = random.uniform(.35, 1) * speed
+            self.sparks.append([at.x(), at.y(), math.cos(a) * v, math.sin(a) * v, random.uniform(.45, .8), 0.0,
+                                random.choice(colors), random.uniform(1.6, 3.4)])
+        self.wake()
+    def pulse(self):
+        """Click feedback: ripple + sparkle burst + press squash."""
+        self.ripple = 0.0; self.land = (self.now(), .22); self.burst(self.tipf, 10, 180); self.wake()
+    def spawn(self, at, then=None):
+        """Pop out of the search bar with an overshoot."""
+        self.flight = None; self.trail.clear(); self.spin = -160.0; self.scale = 0.0; self.home = False
+        self.place(at); self.setWindowOpacity(1.0); self.show(); self.raise_()
+        if windows.WIN: windows.keep_above(int(self.winId()))
+        self.burst(QPointF(at), 18, 300)
+        self.grow = (self.now(), .46, 0.0, 1.0, ease_out_back, -160.0, 0.0, then); self.wake()
+    def go(self, point, callback, home=False):
+        """Curved flight to point (a QPoint/tuple or a callable for moving targets)."""
+        if point is None:
+            if callback: callback()
+            return
+        target = point if callable(point) else (lambda p=QPointF(*point) if not isinstance(point, (QPoint, QPointF)) else QPointF(point): p)
+        start = QPointF(self.tipf); end = QPointF(target())
+        d = math.hypot(end.x() - start.x(), end.y() - start.y())
+        dur = duration(d, self.cfg["speed"]) / 1000.0 * (1.0 if not home else .9)
+        self.flight = dict(start=start, target=target, t0=self.now(), dur=max(.32, dur), then=callback, home=home,
+                           bend=.2 if d > 60 else 0.0, prev=QPointF(start))
+        self.wake()
+    def go_home(self, target, then=None):
+        """Fly back to the search bar and vanish into it."""
+        self.fade.stop(); self.typing.stop(); self.hold.stop(); self.bubble.hide(); self.after = None
+        self.set_state("idle")
+        def arrived():
+            self.home = True; self.burst(self.tipf, 12, 200); self.scale = 0.0
+            QTimer.singleShot(420, lambda: self.home and self.hide())
+            if then: then()
+        if not self.isVisible(): self.home = True; then and then(); return
+        self.go(target, arrived, home=True)
     def tick(self):
-        self.phase = (self.phase + 0.016) % 1000
+        now = self.now(); dt = min(.05, max(.001, now - self.last)); self.last = now
+        self.phase = (self.phase + dt) % 1000
+        moving = False
+        if self.flight:
+            f = self.flight; t = min(1.0, (now - f["t0"]) / f["dur"]); e = ease_in_out(t)
+            s = (f["start"].x(), f["start"].y()); g = f["target"](); g = (g.x(), g.y())
+            c = arc_control(s, g, f["bend"]); x, y = bezier(s, c, g, e)
+            pos = QPointF(x, y); v = (pos - f["prev"]) / dt; f["prev"] = pos; moving = True
+            speed = math.hypot(v.x(), v.y())
+            self.tilt += (max(-28.0, min(28.0, v.x() / 45.0)) - self.tilt) * min(1.0, dt * 14)
+            self.stretch += (1 + min(.28, speed / 5200) - self.stretch) * min(1.0, dt * 16)
+            if f["home"]:
+                k = max(0.0, (t - .62) / .38); self.scale = 1 - ease_in(k); self.spin = 540 * ease_in(k)
+            self.tipf = pos; self.move(pos.toPoint() - self.hot)
+            if self.cfg.get("trail", True):
+                self.trail.append((pos.x(), pos.y(), now))
+                if random.random() < dt * 40: self.burst(pos, 1, 40)
+            if t >= 1.0:
+                self.flight = None
+                if not f["home"]: self.land = (now, .32)
+                if f["then"]: f["then"]()
+        if not moving:
+            self.tilt -= self.tilt * min(1.0, dt * 10); self.stretch += (1 - self.stretch) * min(1.0, dt * 12)
+        if self.grow:
+            t0, d, a, b, ease, s0, s1, then = self.grow; k = min(1.0, (now - t0) / d); e = ease(k)
+            self.scale = a + (b - a) * e; self.spin = s0 + (s1 - s0) * min(1.0, e)
+            if k >= 1.0:
+                self.grow = None; self.spin = 0.0
+                if then: then()
+        self.trail = [p for p in self.trail if now - p[2] < .3]
+        for sp in self.sparks:
+            sp[0] += sp[2] * dt; sp[1] += sp[3] * dt; sp[2] *= .9; sp[3] = sp[3] * .9 + 30 * dt; sp[5] += dt
+        self.sparks = [sp for sp in self.sparks if sp[5] < sp[4]]
         if self.ripple is not None:
-            self.ripple += 0.016 / .45
+            self.ripple += dt / .5
             if self.ripple >= 1: self.ripple = None
-        self.ensure_anim(); self.update()
-    def pulse(self): self.ripple = 0.0; self.ensure_anim()
+        if self.land and now - self.land[0] > .45: self.land = None
+        self.update()
+        idle = not (self.flight or self.grow or self.sparks or self.trail or self.ripple is not None or self.land
+                    or self.state == "thinking" or self.bubble.isVisible() or self.tag)
+        if idle or self.home and not self.sparks: self.anim.stop()
+
+    # ---------------------------------------------------------- paint ---
     def paintEvent(self, e):
-        p = QPainter(self); p.setRenderHint(AA); h = QPointF(self.hot)
+        p = QPainter(self); p.setRenderHint(AA); o = QPointF(self.pos())
+        now = self.now()
+        # comet trail
+        if len(self.trail) > 1:
+            for (x0, y0, t0), (x1, y1, t1) in zip(self.trail, self.trail[1:]):
+                k = max(0.0, 1 - (now - t1) / .3)
+                col = QColor(brand.VIOLET).toRgb(); col2 = QColor(brand.CYAN)
+                col.setRed(int(col.red() * k + col2.red() * (1 - k))); col.setGreen(int(col.green() * k + col2.green() * (1 - k)))
+                col.setBlue(int(col.blue() * k + col2.blue() * (1 - k))); col.setAlpha(int(170 * k * self.scale))
+                p.setPen(QPen(col, max(.6, self.length * .28 * k * self.scale), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(x0, y0) - o, QPointF(x1, y1) - o)
+        # sparks
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, y, _, _, life, age, color, size in self.sparks:
+            c = QColor(color); c.setAlpha(int(255 * max(0.0, 1 - age / life))); r = size * (1 - age / life * .5)
+            p.fillPath(brand.sparkle_path(x - o.x(), y - o.y(), r * 1.6), c)
+        h = QPointF(self.hot)
         if self.ripple is not None:
-            t = self.ripple; rad = 4 + t * self.length * .9
-            p.setPen(QPen(QColor(139, 92, 246, int(220 * (1 - t))), 2.2)); p.setBrush(QColor(56, 189, 248, int(60 * (1 - t))))
+            t = self.ripple; rad = 4 + ease_out_back(t, .8) * self.length * 1.1
+            p.setPen(QPen(QColor(139, 92, 246, int(230 * (1 - t))), 2.4)); p.setBrush(QColor(56, 189, 248, int(55 * (1 - t))))
             p.drawEllipse(h, rad, rad)
-        if self.frames:
-            p.drawPixmap(self.hot, self.frames[self.index][0])
-        else:
-            self.render(); pm, off = self.pointer
-            p.drawPixmap(QPointF(h.x() - off.x(), h.y() - off.y()), pm)
-        if self.state == "thinking":
-            c = h + QPointF(self.length * .42, self.length * .42); r = self.length * .62
+            p.setPen(QPen(QColor(255, 255, 255, int(160 * (1 - t))), 1.2)); p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(h, rad * .55, rad * .55)
+        if self.scale > .01:
+            bob = 0.0 if self.flight or self.state == "acting" else math.sin(now * 2.6) * 2.2
+            sq = 0.0
+            if self.land:
+                k = (now - self.land[0]) / self.land[1]
+                if k < 1: sq = .2 * math.exp(-4 * k) * math.cos(k * 9)
+            p.save(); p.translate(h + QPointF(0, bob)); p.rotate(self.tilt + self.spin)
+            p.scale(self.scale * (self.stretch + sq), self.scale * (1 / self.stretch - sq))
+            if self.frames:
+                p.drawPixmap(QPointF(0, 0), self.frames[self.index][0])
+            else:
+                self.render(); pm, off = self.pointer
+                p.drawPixmap(QPointF(-off.x(), -off.y()), pm)
+            p.restore()
+        if self.state == "thinking" and self.scale > .5:
+            c = h + QPointF(self.length * .42, self.length * .42); r = self.length * .7
             for i in range(3):
                 a = self.phase * 5.2 + i * 2.094
                 pt = c + QPointF(math.cos(a) * r, math.sin(a) * r * .55)
-                p.setPen(Qt.PenStyle.NoPen); col = QColor((brand.LILAC, brand.CYAN, brand.PINK)[i])
-                p.setBrush(col); p.drawEllipse(pt, 2.4, 2.4)
-        if self.tag and not self.bubble.isVisible():
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor((brand.LILAC, brand.CYAN, brand.PINK)[i]))
+                p.drawEllipse(pt, 2.6 + math.sin(a) * .8, 2.6 + math.sin(a) * .8)
+        if self.tag and not self.bubble.isVisible() and self.scale > .9 and not self.flight:
             f = QFont(QApplication.font()); f.setPixelSize(11); f.setWeight(QFont.Weight.DemiBold); p.setFont(f)
-            label = "Nebula"
-            w = QFontMetrics(f).horizontalAdvance(label) + 16
+            label = "Nebula"; w = QFontMetrics(f).horizontalAdvance(label) + 16
             box = QRectF(h.x() + self.length * .62, h.y() + self.length * .78, w, 19)
             g = QLinearGradient(box.topLeft(), box.topRight()); g.setColorAt(0, QColor(brand.VIOLET)); g.setColorAt(1, QColor("#6366f1"))
             p.setPen(QPen(QColor(255, 255, 255, 200), 1)); p.setBrush(g); p.drawRoundedRect(box, 9.5, 9.5)
             p.setPen(QColor("white")); p.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
         p.end()
-    def go(self, point, callback):
-        self.motion.stop(); self.callback = callback
-        if point is None: self.arrived(); return
-        end = QPoint(*point) - self.hot; start = self.pos()
-        self.motion.setStartValue(start); self.motion.setEndValue(end)
-        self.motion.setDuration(duration(math.hypot(end.x() - start.x(), end.y() - start.y()), self.cfg["speed"])); self.motion.start()
-    def arrived(self):
-        cb, self.callback = self.callback, None
-        if cb: cb()
+
+    # ---------------------------------------------------------- speech ---
     def place_bubble(self):
         t = self.tip(); s = QGuiApplication.screenAt(t) or QGuiApplication.primaryScreen(); g = s.availableGeometry()
         b = self.bubble; x = t.x() + self.length - SHADOW + 4; y = t.y() + self.length + 6 - SHADOW
@@ -171,7 +278,7 @@ class Cursor(QWidget):
         self.place_bubble()
         if not b.isVisible(): b.setWindowOpacity(0.0); b.show(); self.fade.setStartValue(0.0); self.fade.setEndValue(1.0); self.fade.start()
         else: b.setWindowOpacity(1.0)
-        b.update(); self.update(); self.typing.start()
+        b.update(); self.update(); self.wake(); self.typing.start()
     def type_next(self):
         self.count = min(len(self.full), self.count + max(1, math.ceil(len(self.full) / 90)))
         self.bubble.shown = self.full[:self.count]; self.bubble.update()
@@ -186,8 +293,11 @@ class Cursor(QWidget):
             self.bubble.hide(); self.update(); self.out = False; cb, self.after = self.after, None
             if cb: cb()
     def clear(self):
-        self.motion.stop(); self.typing.stop(); self.hold.stop(); self.fade.stop()
-        self.callback = None; self.after = None; self.out = False; self.bubble.hide(); self.set_state("idle")
+        """Stop speech and pending callbacks; keeps the pointer where it is."""
+        self.typing.stop(); self.hold.stop(); self.fade.stop()
+        if self.flight: self.flight["then"] = None
+        if self.grow: self.grow = self.grow[:7] + (None,)
+        self.after = None; self.out = False; self.bubble.hide(); self.set_state("idle")
 
 
 # =========================================================== smart search ===
@@ -333,6 +443,9 @@ class SearchBar(QWidget):
             ent.installEventFilter(self); ent.textChanged.connect(self.refresh)
         self.setMouseTracking(True); self.setCursor(Qt.CursorShape.IBeamCursor)
         self.popup.set_compact(False); self.chip = ""
+        self.glow = 0.0; self.glow_timer = QTimer(self); self.glow_timer.setInterval(16); self.glow_timer.timeout.connect(self.glow_step)
+        self.cool_until = 0.0; self.cool_timer = QTimer(self); self.cool_timer.setInterval(1000); self.cool_timer.timeout.connect(self.cool_step)
+        self.is_busy = False
         self.apply_theme(); self.resize(cfg["width"], 36)
 
     # ---------------------------------------------------------- look ---
@@ -355,6 +468,7 @@ class SearchBar(QWidget):
                 p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255, 255, 255, 22) if self.dark else QColor(0, 0, 0, 14))
                 p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 5, 5)
             s = min(r.width(), r.height()) * .42
+            self.paint_glow(p, r.center(), s)
             brand.mark(p, QRectF(r.center().x() - s / 2, r.center().y() - s / 2, s, s)); p.end(); return
         rad = r.height() / 2 if self.win11 else 2
         if not self.anchored:
@@ -373,6 +487,7 @@ class SearchBar(QWidget):
             g = QLinearGradient(r.topLeft(), r.topRight()); g.setColorAt(0, QColor(brand.VIOLET)); g.setColorAt(1, QColor(brand.CYAN))
             p.fillRect(QRectF(r.left(), r.bottom() - 2, r.width(), 2), g); p.setClipping(False)
         s = min(15.0, r.height() * .46)
+        self.paint_glow(p, QPointF(14 + s / 2, r.center().y()), s)
         brand.mark(p, QRectF(14, r.center().y() - s / 2, s, s))
         if self.chip:
             f = QFont(QApplication.font()); f.setPixelSize(11); f.setWeight(QFont.Weight.DemiBold); p.setFont(f)
@@ -381,6 +496,44 @@ class SearchBar(QWidget):
             p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(139, 92, 246, 60 if self.dark else 40)); p.drawRoundedRect(box, 9, 9)
             p.setPen(QColor(brand.LILAC if self.dark else "#5b21b6")); p.drawText(box, Qt.AlignmentFlag.AlignCenter, self.chip)
         p.end()
+    # ------------------------------------------------- Nebula's home ---
+    def mark_local(self):
+        r = self.rect()
+        if self.compact: return QPointF(r.center())
+        s = min(15.0, r.height() * .46); return QPointF(14 + s / 2, r.center().y())
+    def home_point(self):
+        """Where the cursor lives: the sparkle in the bar. If the bar is tucked
+        away with an auto-hidden taskbar, the taskbar's screen edge."""
+        scr = QGuiApplication.primaryScreen(); g = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
+        if self.isVisible() and not self.hidden_by_taskbar:
+            return self.mapToGlobal(self.mark_local()).toPoint()
+        geo = self.geometry() if self.width() > 1 else QRect(g.center().x() - 140, g.bottom() - 40, 280, 36)
+        x = geo.left() + int(self.mark_local().x())
+        return QPoint(x, g.bottom() + 24 if geo.center().y() > g.center().y() else g.top() - 24)
+    def absorb(self):
+        """Flash when Nebula flies home (or leaves)."""
+        self.glow = 1.0; self.glow_timer.start(); self.update()
+    def glow_step(self):
+        self.glow = max(0.0, self.glow - 0.016 / .6); self.update()
+        if self.glow <= 0: self.glow_timer.stop()
+    def paint_glow(self, p, c, s):
+        if self.glow <= 0: return
+        k = self.glow; rad = s * (1.2 + (1 - k) * 1.6)
+        g = QRadialGradient(c, rad); col = QColor(brand.VIOLET); col.setAlpha(int(200 * k)); g.setColorAt(0, col)
+        c2 = QColor(brand.CYAN); c2.setAlpha(int(90 * k)); g.setColorAt(.55, c2); c3 = QColor(brand.CYAN); c3.setAlpha(0); g.setColorAt(1, c3)
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(g); p.drawEllipse(c, rad, rad)
+    def cooldown(self, seconds):
+        """Groq limit: show a countdown until it resets."""
+        self.cool_until = time.monotonic() + (seconds or 60); self.cool_step(); self.cool_timer.start()
+    def cool_step(self):
+        left = self.cool_until - time.monotonic()
+        if left <= 0: self.cool_timer.stop(); self.cool_until = 0.0
+        self.set_placeholder()
+    def set_placeholder(self):
+        left = self.cool_until - time.monotonic()
+        text = ("Nebula is thinking…" if self.is_busy else
+                f"Groq limit reached · resets in {fmt_wait(left)}" if left > 0 else "Search or ask Nebula")
+        for ent in (self.entry, self.popup_entry): ent.setPlaceholderText(text)
     def update_chip(self):
         """Right-hand chip says what Enter will do (Ask / Open / = …)."""
         q = self.entry.text().strip(); top = self.popup.current()
@@ -484,8 +637,9 @@ class SearchBar(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor if value else Qt.CursorShape.IBeamCursor)
         self.setToolTip("Ask Nebula" if value else ""); self.update()
     def busy(self, yes):
-        for ent in (self.entry, self.popup_entry):
-            ent.setEnabled(not yes); ent.setPlaceholderText("Nebula is thinking…" if yes else "Search or ask Nebula")
+        self.is_busy = yes
+        for ent in (self.entry, self.popup_entry): ent.setEnabled(not yes)
+        self.set_placeholder()
         if yes: self.popup.hide()
         self.update()
     def pinned(self):
@@ -572,7 +726,8 @@ class Preferences(GlassDialog):
             f, lay = card(); b.addWidget(f); return lay
         s = section("Assistant")
         self.key = QLineEdit(app.key); self.key.setEchoMode(QLineEdit.EchoMode.Password); self.key.setPlaceholderText("gsk_…"); self.key.setFixedWidth(220)
-        s.addWidget(setting_row("Groq API key", '<a style="color:#c4b5fd;text-decoration:none" href="https://console.groq.com/keys">Get a free key ↗</a>', self.key))
+        saved = "✓ Saved securely on this PC · " if app.key else ""
+        s.addWidget(setting_row("Groq API key", saved + '<a style="color:#c4b5fd;text-decoration:none" href="https://console.groq.com/keys">Get a free key ↗</a>', self.key))
         s.itemAt(s.count() - 1).widget().findChildren(QLabel)[1].setOpenExternalLinks(True)
         s.addWidget(divider())
         self.vision_toggle = Toggle(c["screen"]); s.addWidget(setting_row("Screen vision", "Send a screenshot with each prompt so Nebula can point at things.", self.vision_toggle))
@@ -590,6 +745,8 @@ class Preferences(GlassDialog):
         self.cursor_size = QSpinBox(); self.cursor_size.setRange(20, 100); self.cursor_size.setValue(c["size"]); self.cursor_size.setSuffix(" px"); self.cursor_size.setFixedWidth(90)
         self.speed = QSpinBox(); self.speed.setRange(150, 2500); self.speed.setSingleStep(50); self.speed.setValue(c["speed"]); self.speed.setSuffix(" px/s"); self.speed.setFixedWidth(100)
         s.addWidget(setting_row("Size and speed", "PNG, GIF, WebP, ICO, CUR and ANI supported.", [self.cursor_size, self.speed]))
+        s.addWidget(divider())
+        self.trail = Toggle(c.get("trail", True)); s.addWidget(setting_row("Flight trail", "The comet streak and sparkles Nebula leaves while it flies.", self.trail))
         s = section("Search bar")
         self.mode = QComboBox(); self.mode.addItems(["Adopt Windows Search", "Manual on taskbar", "Floating"]); self.mode.setFixedWidth(190)
         self.mode.setCurrentIndex(["auto", "manual", "floating"].index(c["mode"]))
@@ -605,10 +762,21 @@ class Preferences(GlassDialog):
             self.native.setEnabled(mode != 2)
         s.addWidget(divider())
         self.start = Toggle(c["startup"]); s.addWidget(setting_row("Launch with Windows", None, self.start))
+        s = section("Updates")
+        self.updates = Toggle(c.get("updates", True)); s.addWidget(setting_row("Check for updates automatically", "Looks at GitHub Releases every few hours. Updates are checksum-verified.", self.updates))
+        s.addWidget(divider())
+        self.check_btn = QPushButton("Check now"); self.check_btn.clicked.connect(lambda: app.check_updates(manual=True))
+        self.version_row = setting_row(f"Nebula Desk v{__version__}", "Settings and your API key are kept when updating.", self.check_btn); s.addWidget(self.version_row)
+        if app.update: self.show_update(app.update)
         hint = QLabel("Win key search still works as usual · Ctrl+Alt+Space focuses Nebula"); hint.setObjectName("muted"); b.addWidget(hint)
         cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject)
         save = QPushButton("Save"); save.setObjectName("primary"); save.setDefault(True); save.clicked.connect(self.apply)
         b.addLayout(buttons(cancel, save))
+    def show_update(self, u):
+        self.check_btn.setText(f"Update to v{u.version}"); self.check_btn.setObjectName("primary"); self.check_btn.setStyleSheet(STYLE)
+        try: self.check_btn.clicked.disconnect()
+        except Exception: pass
+        self.check_btn.clicked.connect(self.app.install_update)
     def full_box(self):
         try:
             cur = windows.searchbox_mode()
@@ -624,9 +792,9 @@ class Preferences(GlassDialog):
         c = self.app.cfg.copy()
         try:
             read_skin(self.skin.text(), self.cursor_size.value())
-            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(),
+            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(),
                      size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
-                     mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked())
+                     mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked())
             settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
         self.app.cfg.update(c); self.app.key = self.key.text().strip(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.accept()
@@ -639,34 +807,42 @@ class Controller(QObject):
         super().__init__(); self.qt = qt; self.cfg = settings.load(); self.key = settings.get_key(); self.agent = Agent(); self.bridge = Bridge()
         self.busy = False; self.hidden = False; self.capturing = False; self.discover_busy = False; self.dialog = None; self.reply_dialog = None
         self.steps = []; self.total = 0; self.history = []; self.last_reply = ""; self.last_code = ""; self.capture_rect = None; self.capture_dpr = 1.0
-        self.prev_fg = None; self.acting = False; self.clicked = False; self.mouse_mark = None; self.apps = []; self.ticks = 0; self.shell_open = False
+        self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False
+        self.update = None; self.updating = False; self.notified_version = ""
         try: self.cursor = Cursor(self.cfg)
         except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
+        self.cursor.home = True   # Nebula starts tucked into the search bar
         self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result)
-        g = qt.primaryScreen().availableGeometry(); self.cursor.place((g.right() - 90, g.bottom() - 120)); self.cursor.show(); self.bar.reposition()
-        self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip("Nebula Desk")
+        self.bar.reposition()
+        self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip(f"Nebula Desk {__version__}")
         m = self.menu = QMenu(); m.setWindowFlag(F.FramelessWindowHint, True); m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(STYLE)
         m.addAction("Ask Nebula\tCtrl+Alt+Space", self.focus_input)
-        self.stop_action = m.addAction("Stop", self.abort); self.stop_action.setEnabled(False)
+        self.stop_action = m.addAction("Stop\tEsc", self.abort); self.stop_action.setEnabled(False)
         m.addSeparator()
         self.vision = m.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.triggered.connect(self.toggle_vision)
         self.act_toggle = m.addAction("Click and type when asked"); self.act_toggle.setCheckable(True); self.act_toggle.triggered.connect(self.toggle_actions)
         m.addSeparator()
         m.addAction("Last reply / code", self.show_code); m.addAction("Show demo", self.demo)
         m.addAction("Show / hide overlays", self.toggle); m.addAction("Settings…", self.open_settings)
+        self.update_action = m.addAction("Check for updates", lambda: self.check_updates(manual=True))
         m.addSeparator()
         self.placement = m.addAction("Search: detecting…"); self.placement.setEnabled(False)
         m.addAction("Quit Nebula", self.quit)
-        self.tray.setContextMenu(m); self.tray.activated.connect(self.activated); self.tray.show(); self.sync_menu()
+        self.tray.setContextMenu(m); self.tray.activated.connect(self.activated); self.tray.messageClicked.connect(self.message_clicked)
+        self.tray.show(); self.sync_menu()
         self.fallback_notified = False
         b = self.bridge
-        b.result.connect(self.receive); b.failed.connect(self.error); b.discovered.connect(self.found); b.apps.connect(self.got_apps); b.acted.connect(self.action_done)
+        b.result.connect(self.receive); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
+        b.apps.connect(self.got_apps); b.acted.connect(self.action_done)
+        b.update_found.connect(self.update_found); b.update_progress.connect(self.update_progress); b.update_ready.connect(self.update_ready)
         self.fast = QTimer(self); self.fast.timeout.connect(self.frame); self.fast.start(16)
         self.timer = QTimer(self); self.timer.timeout.connect(self.layout); self.timer.start(250)
         self.discovery = QTimer(self); self.discovery.timeout.connect(self.discover); self.discovery.start(2500); self.discover()
         self.index_timer = QTimer(self); self.index_timer.timeout.connect(self.index_apps); self.index_timer.start(15 * 60 * 1000); self.index_apps()
+        self.update_timer = QTimer(self); self.update_timer.timeout.connect(self.check_updates); self.update_timer.start(6 * 3600 * 1000)
+        QTimer.singleShot(20000, self.check_updates)
         self.hotkey = Hotkey(self.focus_input); qt.installNativeEventFilter(self.hotkey); self.hotkey_ok = windows.register(self.bar.winId()) if windows.WIN else False
-        if not self.key: QTimer.singleShot(400, lambda: self.tray.showMessage("Welcome to Nebula Desk", "Right-click the tray icon → Settings to add your Groq API key.", brand.app_icon()))
+        if not self.key: QTimer.singleShot(400, lambda: self.tray.showMessage("Welcome to Nebula Desk", "Right-click the tray icon → Settings to add your Groq API key. It's saved securely on this PC.", brand.app_icon()))
     def sync_menu(self):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
     def activated(self, reason):
@@ -674,7 +850,7 @@ class Controller(QObject):
 
     # ------------------------------------------------------------ loops ---
     def frame(self):
-        """16 ms: follow taskbar slides; watch for Esc while acting."""
+        """16 ms: follow taskbar slides; Esc stops actions."""
         if self.acting and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
         if self.hidden or self.capturing or self.shell_open: return
         self.bar.track()
@@ -684,6 +860,7 @@ class Controller(QObject):
         if self.hidden or self.capturing: return
         self.ticks += 1
         if self.ticks % 8 == 0: self.bar.set_theme(windows.system_dark())
+        if self.cursor.isVisible() and windows.WIN: windows.keep_above(int(self.cursor.winId()))
         # Never compete with Start/Search when the user presses Windows.
         self.shell_open = windows.shell_search_active()
         if self.shell_open: self.bar.hide(); self.bar.popup.hide(); self.bar.state = None; return
@@ -720,10 +897,30 @@ class Controller(QObject):
     def got_apps(self, data):
         apps, links = data; self.apps = apps; self.bar.apps = apps; self.bar.popup.links = links; self.bar.popup.icons.clear()
 
+    # ------------------------------------------------ Nebula comes & goes ---
+    def home(self): return QPointF(self.bar.home_point())
+    def hover_point(self):
+        """Just above (or below) the bar, where Nebula waits while thinking."""
+        h = self.bar.home_point(); scr = QGuiApplication.screenAt(h) or self.qt.primaryScreen(); g = scr.availableGeometry()
+        below = h.y() < g.center().y()
+        x = max(g.left() + 40, min(g.right() - 340, h.x() + 30)); y = h.y() + (96 if below else -116)
+        return QPoint(x, max(g.top() + 40, min(g.bottom() - 60, y)))
+    def out(self, then):
+        """Pop Nebula out of the bar if it's home, then continue."""
+        c = self.cursor
+        if c.home or not c.isVisible():
+            self.bar.absorb(); c.spawn(self.bar.home_point(), then)
+        else: then()
+    def retreat(self):
+        """Task over (or Groq needs a rest): fly home and disappear into the bar."""
+        if self.busy or self.hidden: return
+        self.cursor.go_home(self.home, self.bar.absorb)
+
     # --------------------------------------------------------- commands ---
     def focus_input(self):
         if self.capturing: return
-        self.hidden = False; self.cursor.show(); self.bar.reposition(); self.bar.focus_input()
+        if self.hidden: self.hidden = False; self.bar.state = None
+        self.bar.reposition(); self.bar.focus_input()
     def run_result(self, r):
         try:
             if r.kind == "app": windows.launch(r.payload); self.toast(f"Opening {r.title}")
@@ -735,8 +932,9 @@ class Controller(QObject):
                 threading.Thread(target=windows.open_native_search, args=(r.payload,), daemon=True).start()
         except Exception as e: self.toast(f"Couldn't open that: {e}")
     def toast(self, text):
-        if self.busy: return
-        self.cursor.show(); self.cursor.message(text, hold=1600)
+        if self.busy or self.hidden: return
+        self.cursor.clear()
+        self.out(lambda: self.cursor.go(self.hover_point(), lambda: self.cursor.message(text, self.retreat, hold=1500)))
     def open_settings(self):
         if self.busy: return
         if self.dialog: self.dialog.raise_(); self.dialog.activateWindow(); return
@@ -752,8 +950,8 @@ class Controller(QObject):
     def toggle(self):
         if self.busy: return
         self.hidden = not self.hidden
-        if self.hidden: self.cursor.clear(); self.cursor.hide(); self.bar.hide(); self.bar.popup.hide()
-        else: self.cursor.show(); self.bar.state = None; self.layout()
+        if self.hidden: self.cursor.clear(); self.cursor.hide(); self.cursor.home = True; self.bar.hide(); self.bar.popup.hide()
+        else: self.bar.state = None; self.layout()
 
     # -------------------------------------------------------- AI round ---
     def submit(self, prompt):
@@ -764,7 +962,7 @@ class Controller(QObject):
         self.target_fg = self.prev_fg
         if self.cfg["screen"]:
             self.capturing = True; self.capture_screen = QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen()
-            self.cursor.hide(); self.cursor.bubble.hide(); self.bar.popup.hide()
+            self.cursor.hide(); self.cursor.home = True; self.cursor.bubble.hide(); self.bar.popup.hide()
             QTimer.singleShot(180, lambda: self.capture(prompt))
         else: self.request(prompt, None)
     def capture(self, prompt):
@@ -776,15 +974,20 @@ class Controller(QObject):
             if not pix.save(buf, "PNG"): raise RuntimeError("Screenshot encoding failed")
             raw = bytes(buf.data()); buf.close()
         except Exception as e:
-            self.capturing = False; self.cursor.show(); self.layout(); self.error(str(e)); return
-        self.capturing = False; self.cursor.show(); self.layout(); self.request(prompt, raw)
+            self.capturing = False; self.layout(); self.error(str(e)); return
+        self.capturing = False; self.layout(); self.request(prompt, raw)
     def request(self, prompt, raw):
-        self.pending = prompt; self.cursor.set_state("thinking")
-        self.cursor.message("Looking at your screen…" if raw else "Thinking…", persistent=True)
+        self.pending = prompt
+        def thinking():
+            if not self.busy or self.steps: return
+            self.cursor.set_state("thinking")
+            self.cursor.message("Looking at your screen…" if raw else "Thinking…", persistent=True)
+        self.out(lambda: (self.cursor.set_state("thinking"), self.cursor.go(self.hover_point(), thinking)))
         key = self.key; hist = tuple(self.history); ocr = self.cfg["ocr"]; allow = self.allow
         def work():
             try:
                 plan, model, note = self.agent.ask(key, prompt, raw, hist, ocr, allow); self.bridge.result.emit(plan, model, note)
+            except RateLimited as e: self.bridge.limited.emit(e.wait)
             except Exception as e: self.bridge.failed.emit(str(e)[:400])
         threading.Thread(target=work, daemon=True).start()
     def receive(self, plan, model, note):
@@ -795,13 +998,13 @@ class Controller(QObject):
         self.tray.setToolTip("Nebula Desk · " + model)
         if note: self.tray.showMessage("Nebula Desk", note)
         if self.last_code: self.tray.showMessage("Code ready", "Open Last reply / code from the tray to review and copy.")
-        self.mouse_mark = windows.cursor_pos()
-        self.play()
+        self.out(self.play)
     def play(self):
         if not self.busy: return
-        if not self.steps: self.finish(); return
+        if not self.steps: self.finish(); self.retreat(); return
         s = self.steps.pop(0); n = self.total - len(self.steps)
         point = screen_point(s.point, self.capture_rect) if s.point and self.capture_rect else None
+        if point is None and not self.cursor.flight and n == 1: point = self.hover_point()
         a = s.action
         badge = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "scroll": "Scroll", "type": "Type",
                  "key": "Keys", "launch": "Open", "wait": "Wait"}.get(a.kind, "") if a else ""
@@ -810,11 +1013,11 @@ class Controller(QObject):
         self.cursor.set_state("acting" if a else "idle")
         self.cursor.go(point, lambda: self.cursor.message(s.text, then, hold=650 if a else 3000, badge=badge, step=step))
     def perform(self, s):
-        """Run one explicitly requested action, off the UI thread."""
+        """Run one explicitly requested action off the UI thread. Clicks go
+        through UI Automation first, so the user can keep moving their mouse."""
         if not self.busy: return
         a = s.action
-        moved = self.mouse_mark and math.dist(self.mouse_mark, windows.cursor_pos()) > 60
-        if moved or windows.escape_down(): self.abort("Stopped. You took over the mouse."); return
+        if windows.escape_down(): self.abort("Stopped. You pressed Esc."); return
         self.acting = True
         if a.kind in POINTER_ACTIONS: self.cursor.pulse()
         target = physical_point(s.point, self.capture_rect, self.capture_dpr) if s.point and self.capture_rect else None
@@ -838,26 +1041,89 @@ class Controller(QObject):
             except Exception as e: self.bridge.acted.emit(str(e)[:300] or "Action failed")
         threading.Thread(target=work, daemon=True).start()
     def action_done(self, err):
-        self.acting = False; self.mouse_mark = windows.cursor_pos()
+        self.acting = False
         if not self.busy: return
-        if err: self.steps = []; self.cursor.set_state("idle"); self.cursor.message(err, self.finish); return
+        if err: self.steps = []; self.cursor.set_state("idle"); self.finish(); self.cursor.message(err, self.retreat); return
         self.play()
+    def say_and_leave(self, text, badge=""):
+        self.cursor.clear(); self.finish()
+        self.out(lambda: self.cursor.message(text, self.retreat, hold=2600, badge=badge))
     def abort(self, text="Stopped."):
         if not self.busy: return
-        self.steps = []; self.acting = False; self.cursor.clear(); self.cursor.message(text); self.finish()
+        self.steps = []; self.acting = False; self.say_and_leave(text)
     def finish(self):
         self.busy = False; self.acting = False; self.bar.busy(False); self.cursor.set_state("idle"); self.stop_action.setEnabled(False)
     def error(self, msg):
         if not self.busy: return
-        self.cursor.clear(); self.cursor.show(); self.cursor.message(msg); self.finish()
+        self.say_and_leave(msg)
+    def limited(self, wait):
+        """Groq's free limit: say so, fly home and rest until it resets."""
+        if not self.busy: return
+        self.bar.cooldown(wait or 60)
+        self.say_and_leave(f"Groq's free limit is used up, so I'm heading home to rest. Try again in {fmt_wait(wait)}.", badge="Limit")
     def demo(self):
         if self.busy: return
-        self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.cursor.show(); self.layout()
-        g = self.qt.primaryScreen().availableGeometry(); c = (g.center().x(), g.center().y())
-        def last(): self.cursor.go((g.right() - 90, g.bottom() - 120), lambda: (self.cursor.set_state("idle"), self.cursor.message("I only click or type when you ask me to.", self.finish)))
-        def ripple(): self.cursor.pulse(); self.cursor.message("Ask me to click or type and I'll do it, then hand the mouse back.", last, hold=2200, badge="Click")
-        self.cursor.set_state("thinking")
-        self.cursor.go(c, lambda: (self.cursor.set_state("idle"), self.cursor.message("Hi, I'm Nebula. I point things out on your screen with my own cursor.", ripple, hold=2200, step="1/2")))
+        self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout()
+        g = self.qt.primaryScreen().availableGeometry(); c = (g.center().x(), g.center().y()); r = (g.center().x() + 260, g.center().y() - 120)
+        def done(): self.finish(); self.retreat()
+        def third(): self.cursor.set_state("idle"); self.cursor.message("When I'm done I fly back home into the search bar.", done, hold=2000, step="3/3")
+        def click(): self.cursor.pulse(); self.cursor.message("Ask me to click or type and I'll do it without taking your mouse.", lambda: self.cursor.go(r, third), hold=2200, badge="Click", step="2/3")
+        def hello(): self.cursor.set_state("idle"); self.cursor.message("Hi, I'm Nebula. I live in your search bar and point things out with my own cursor.", lambda: self.cursor.go((c[0] - 200, c[1] + 80), click), hold=2200, step="1/3")
+        self.out(lambda: self.cursor.go(c, hello))
+
+    # ----------------------------------------------------------- updates ---
+    def check_updates(self, manual=False):
+        if self.updating or (not manual and not self.cfg.get("updates", True)): return
+        skipped = "" if manual else self.cfg.get("skipped_version", "")
+        def work():
+            try: self.bridge.update_found.emit((updater.check(skipped), manual, ""))
+            except Exception as e: self.bridge.update_found.emit((None, manual, str(e)[:200]))
+        threading.Thread(target=work, daemon=True).start()
+    def update_found(self, data):
+        u, manual, err = data
+        if err:
+            if manual: self.tray.showMessage("Nebula Desk", f"Couldn't check for updates: {err}")
+            return
+        if not u:
+            self.update = None; self.update_action.setText("Check for updates")
+            if manual: self.tray.showMessage("Nebula Desk", f"You're up to date (v{__version__}).", brand.app_icon())
+            return
+        self.update = u; self.update_action.setText(f"Update to v{u.version}…")
+        if manual or self.notified_version != u.version:
+            self.notified_version = u.version
+            self.tray.showMessage(f"Nebula Desk v{u.version} is available", "Click here to update. Your settings and API key are kept.", brand.app_icon())
+        if self.dialog: self.dialog.show_update(u)
+        if manual: self.install_update()
+    def message_clicked(self):
+        if self.update and not self.updating: self.install_update()
+    def install_update(self):
+        u = self.update
+        if not u or self.updating: return self.check_updates(manual=True) if not u else None
+        if not updater.frozen():
+            QDesktopServices.openUrl(QUrl(u.page)); return   # running from source: show the release
+        if not question(f"Update to v{u.version}?", "Nebula will download the new installer, check its checksum, then close, update and reopen. Your settings and API key are kept.", "Update now"):
+            if self.cfg.get("skipped_version") != u.version and not question("Skip this version?", f"Don't remind me about v{u.version} again.", "Skip it"): return
+            self.cfg["skipped_version"] = u.version; settings.save(self.cfg); return
+        self.updating = True; self.update_action.setText("Downloading update… 0%"); self.update_action.setEnabled(False)
+        def work():
+            try:
+                last = [-1]
+                def prog(done, total):
+                    pct = int(done * 100 / total) if total else 0
+                    if pct != last[0]: last[0] = pct; self.bridge.update_progress.emit(pct)
+                self.bridge.update_ready.emit(updater.download(u, prog))
+            except Exception as e: self.bridge.update_ready.emit("!" + str(e)[:200])
+        threading.Thread(target=work, daemon=True).start()
+    def update_progress(self, pct): self.update_action.setText(f"Downloading update… {pct}%")
+    def update_ready(self, path):
+        self.updating = False; self.update_action.setEnabled(True)
+        if path.startswith("!"):
+            self.update_action.setText("Update failed · try again"); self.tray.showMessage("Update failed", path[1:]); return
+        self.update_action.setText("Installing update…")
+        try: updater.install(path)
+        except Exception as e: self.tray.showMessage("Update failed", str(e)[:200]); return
+        QTimer.singleShot(300, self.quit)
+
     def show_code(self):
         if self.reply_dialog: self.reply_dialog.raise_(); self.reply_dialog.activateWindow(); return
         d = GlassDialog("Last reply", "Review and copy the response or generated code. Nebula never runs code."); self.reply_dialog = d
@@ -869,6 +1135,6 @@ class Controller(QObject):
         d.body.addLayout(buttons(copy)); d.finished.connect(self.reply_closed); d.show()
     def reply_closed(self, _): self.reply_dialog = None
     def quit(self):
-        self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop()
+        self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
         self.cursor.clear(); self.cursor.bubble.close(); self.cursor.close(); self.bar.popup.close(); self.bar.close(); self.tray.hide(); self.qt.quit()

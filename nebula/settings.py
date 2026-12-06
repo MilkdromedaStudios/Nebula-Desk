@@ -2,7 +2,7 @@ import json, os, sys, subprocess
 from pathlib import Path
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NebulaDesk"
 CONFIG=ROOT/"settings.json"
-DEFAULT=dict(screen=False,ocr=True,actions=True,cursor_path="",size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
+DEFAULT=dict(screen=False,ocr=True,actions=True,updates=True,skipped_version="",cursor_path="",trail=True,size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
 def load():
     try:
         d=json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -12,7 +12,8 @@ def load():
             c[k]=max(lo,min(hi,int(c[k])))
         if c["mode"] not in ("auto","manual","floating"): c["mode"]="auto"
         if c["offset"] is not None: c["offset"]=int(c["offset"])
-        for k in ("screen","ocr","startup","actions"): c[k]=c[k] is True
+        for k in ("screen","ocr","startup","actions","updates","trail"): c[k]=c[k] is True
+        if not isinstance(c["skipped_version"],str): c["skipped_version"]=""
         if not isinstance(c["prev_searchbox"],int) or isinstance(c["prev_searchbox"],bool): c["prev_searchbox"]=None
         if not isinstance(c["cursor_path"],str): c["cursor_path"]=""
         return c
@@ -20,17 +21,56 @@ def load():
 def save(c):
     ROOT.mkdir(parents=True,exist_ok=True)
     t=CONFIG.with_suffix(".tmp"); t.write_text(json.dumps(c,indent=2),encoding="utf-8"); t.replace(CONFIG)
+KEYFILE=ROOT/"groq.key"
+
+def _dpapi(data,protect):
+    """Windows DPAPI: encrypt/decrypt bytes for the current Windows user only."""
+    import ctypes as C
+    from ctypes import wintypes as W
+    class BLOB(C.Structure): _fields_=[("cbData",W.DWORD),("pbData",C.POINTER(C.c_char))]
+    buf=C.create_string_buffer(data,len(data)); inp=BLOB(len(data),C.cast(buf,C.POINTER(C.c_char))); out=BLOB()
+    fn=C.windll.crypt32.CryptProtectData if protect else C.windll.crypt32.CryptUnprotectData
+    entropy=b"NebulaDesk"; eb=C.create_string_buffer(entropy,len(entropy)); ent=BLOB(len(entropy),C.cast(eb,C.POINTER(C.c_char)))
+    if protect: ok=fn(C.byref(inp),"Nebula Desk Groq key",C.byref(ent),None,None,0x1,C.byref(out))
+    else: ok=fn(C.byref(inp),None,C.byref(ent),None,None,0x1,C.byref(out))
+    if not ok: raise OSError("Windows could not "+("protect" if protect else "read")+" the saved key")
+    try: return C.string_at(out.pbData,out.cbData)
+    finally: C.windll.kernel32.LocalFree(out.pbData)
+
 def get_key():
+    """Saved Groq key: DPAPI file first, then Windows Credential Manager."""
+    try:
+        if sys.platform=="win32" and KEYFILE.exists():
+            k=_dpapi(KEYFILE.read_bytes(),False).decode("utf-8")
+            if k: return k
+    except Exception: pass
     try:
         import keyring
         return keyring.get_password("NebulaDesk","groq") or ""
     except Exception: return ""
+
 def set_key(value):
-    import keyring
-    if value: keyring.set_password("NebulaDesk","groq",value)
-    else:
-        try: keyring.delete_password("NebulaDesk","groq")
-        except keyring.errors.PasswordDeleteError: pass
+    """Persist the key so it survives restarts and updates. Raises only if no
+    store worked at all."""
+    value=(value or "").strip(); stored=False; err=None
+    if sys.platform=="win32":
+        try:
+            ROOT.mkdir(parents=True,exist_ok=True)
+            if value:
+                t=KEYFILE.with_suffix(".tmp"); t.write_bytes(_dpapi(value.encode("utf-8"),True)); t.replace(KEYFILE)
+            elif KEYFILE.exists(): KEYFILE.unlink()
+            stored=True
+        except Exception as e: err=e
+    try:
+        import keyring
+        if value: keyring.set_password("NebulaDesk","groq",value)
+        else:
+            try: keyring.delete_password("NebulaDesk","groq")
+            except Exception: pass
+        stored=True
+    except Exception as e: err=err or e
+    if not stored: raise RuntimeError(f"Couldn't save the API key: {err}")
+
 def startup(enabled):
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Run",0,winreg.KEY_SET_VALUE) as k:

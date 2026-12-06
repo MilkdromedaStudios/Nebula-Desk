@@ -1,6 +1,6 @@
 #define AppName "Nebula Desk"
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "0.5.0"
 #endif
 [Setup]
 AppId={{8A7DCA0E-678C-4D88-ACD7-AE837E30A22A}
@@ -38,5 +38,7 @@ Name: "{autodesktop}\Nebula Desk"; Filename: "{app}\NebulaDesk.exe"; Tasks: desk
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "NebulaDesk"; ValueData: """{app}\NebulaDesk.exe"""; Tasks: startup; Flags: uninsdeletevalue
 [Run]
 Filename: "{app}\NebulaDesk.exe"; Description: "Launch Nebula Desk"; Flags: nowait postinstall skipifsilent
+; Silent installs come from the in-app updater: relaunch Nebula afterwards.
+Filename: "{app}\NebulaDesk.exe"; Flags: nowait; Check: WizardSilent
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM NebulaDesk.exe /F"; Flags: runhidden; RunOnceId: "StopNebula"

@@ -3,7 +3,7 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.4.0 · Windows 10/11 x64
+Milkdromeda Studios · v0.5.0 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screen when you allow it, and can click and type for you, but only when you ask.
 
@@ -11,7 +11,7 @@ Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts 
 
 ## Downloads
 
-Download v0.4.0 from [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases/tag/v0.4.0):
+Download the latest version from [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases). Once installed, Nebula updates itself (see Updates below):
 
 - `NebulaDesk-Setup-x64.exe` installs for the current user only, with an optional desktop shortcut and an option to start when you sign in.
 - `NebulaDesk-Portable-x64.zip`: extract it and run `NebulaDesk.exe`.
@@ -45,14 +45,25 @@ Use ↑/↓ and Enter to choose a result, or Esc to close. When Search is an ico
 
 The Win key still opens normal Start search, and Nebula steps aside while Start is open. No Explorer injection and no keyboard hooks.
 
+## Nebula's cursor
+
+Nebula lives in the search bar. For each task, it pops out of the bar's sparkle with a burst and flies to what it wants to show you, along curved paths with a comet trail (turn it off in Settings → Cursor → Flight trail). It leans into turns, squashes as it lands, floats while it talks and ripples when it clicks. When the task is done, it spirals back into the bar and disappears, and the bar glows to show it's home.
+
+If Groq's free-plan limit is reached, Nebula says so and flies home to rest. The search bar then shows a countdown until the limit resets.
+
 ## Click and type, only when asked
 
 <p align="center"><img src="docs/preview-cursor.png" width="560" alt="Nebula cursor"></p>
 
 - Nebula acts only when your prompt asks it to, for example "click Save", "type my address into this box" or "open Notepad and type hello". Questions such as "where do I click?" only get pointing and explaining. Code and the model's instructions both enforce this.
 - It takes at most 6 actions per request, paced so you can watch each one. Allowed actions are click, double-click, right-click, scroll, type, key combinations (never the Windows key), launching a Start app, and a short wait.
-- Clicking needs Screen vision. After each click, Nebula puts your mouse back where it was.
-- Press **Esc**, move the mouse, or choose Tray → **Stop** to end it straight away. You can turn the feature off in Settings or from the tray.
+- **Your mouse stays yours.** Clicks and scrolling go through Windows UI Automation: Nebula invokes, toggles, selects or focuses the element directly, so you can keep moving your mouse. Only when an element doesn't support that does Nebula borrow the pointer for about 20 ms and put it straight back. Typing stops if you switch to another window, so it never types into the wrong place.
+- Clicking needs Screen vision. Press **Esc** or choose Tray → **Stop** to end an action sequence straight away. You can turn the feature off in Settings or from the tray.
+
+## API key and updates
+
+- Your Groq API key is encrypted for your Windows account (DPAPI) and stored in `%LOCALAPPDATA%\NebulaDesk`. A copy is also kept in Windows Credential Manager. It survives restarts and updates.
+- Nebula checks [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases) shortly after it starts, then every 6 hours. You can turn this off in Settings. When an update exists, the tray offers it. Nebula downloads the installer, checks its SHA-256 against the release's `SHA256SUMS.txt`, then installs silently and reopens. You can also check from Tray → Check for updates or from Settings, or skip a version.
 
 ## Tray-only behavior
 
@@ -60,13 +71,12 @@ There's no main window, console or taskbar button. The cursor, its speech card a
 
 ## Capabilities
 
-- A new vector cursor: a gradient pointer with a soft shadow and glow, a thinking orbit, a click ripple and a "Nebula" tag, sharp at every DPI. It moves along smooth eased paths.
+- An animated vector cursor that lives in the search bar, sharp at every DPI. See Nebula's cursor above.
 - A modern, compact Fluent-style interface with toggle switches, grouped settings cards, elevation shadows and a real multi-size app icon (`assets/nebula.ico`).
 - You can use your own cursor image: PNG, JPG, GIF, ICO, CUR, ANI or WebP. Animated formats work.
 - Groq is checked for available models at request time: GPT-OSS for text and Qwen 3.8 27B for vision.
 - Optional local OCR and screenshot analysis, opt-in, captured only when you send a prompt.
 - Code generation for review and copying. Nebula never runs code.
-- Your API key is stored in Windows Credential Manager.
 
 ## Build
 
@@ -81,6 +91,6 @@ Designed for stable and Insider Beta Windows builds using documented Win32 calls
 
 ## Privacy
 
-With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code.
+With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. The update check sends an anonymous request to the GitHub API.
 
 See LICENSE.

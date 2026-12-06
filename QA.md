@@ -22,3 +22,11 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Light and dark system themes: the bar matches the taskbar. Icon-only Search shows the sparkle button, and its flyout takes keyboard focus.
 - Actions: "where do I click to save?" only points. "click Save" (with vision on) clicks once and puts the mouse back. "open Notepad and type hello" launches Notepad and types. Esc and moving the mouse both stop a sequence, and so does Tray → Stop. An elevated foreground window reports that the input was blocked.
 - Icon: the EXE, tray icon (100/150/200% DPI), notifications and Alt+Tab all show the Nebula icon.
+
+## v0.5 checks
+
+- Animation: Nebula pops out of the bar's sparkle, flies on a curve with a trail, and returns into the bar when a task ends. Check it at 100, 150 and 200% DPI and on a second monitor. With an auto-hidden taskbar, it dives off the taskbar's screen edge instead. Turn off Settings → Cursor → Flight trail and save: the next flight has no streak or sparkles, but the spawn burst and click ripple remain.
+- Groq limit: hit the free limit, or use a key on a throttled plan. Nebula explains, flies home, and the bar counts down. Nothing breaks if you send a prompt during the countdown.
+- Actions while you use your mouse: keep moving the mouse while Nebula clicks a button in Notepad, Settings, Explorer and Edge. The click should land and your pointer should not jump. Check right-click and double-click fall back to a quick pointer borrow. Switching windows mid-typing stops the typing.
+- API key: save it, quit and relaunch; the key is kept. Repeat after an update and in the portable build.
+- Updater: with an older build installed, Tray → Check for updates finds the newer release and updates silently, then Nebula reopens. Settings and the key are kept. A corrupted download fails its checksum and nothing is installed.

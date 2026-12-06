@@ -90,4 +90,45 @@ class SearchTests(unittest.TestCase):
     def test_unknown_word_offers_ask(self): self.assertEqual(self.kinds("zzqx")[0][0],"ask")
     def test_empty(self): self.assertEqual(search_results("  ",self.APPS),[])
 
+class MotionTests(unittest.TestCase):
+    def test_easing_ends(self):
+        for f in (ease_in_out,ease_out_back,ease_in):
+            self.assertAlmostEqual(f(0),0,places=6); self.assertAlmostEqual(f(1),1,places=6)
+        self.assertGreater(max(ease_out_back(i/50) for i in range(51)),1.0)   # overshoot
+    def test_arc_bulges_up(self):
+        for a,b in [((0,500),(800,500)),((800,500),(0,500)),((100,900),(600,200))]:
+            c=arc_control(a,b); mid=bezier(a,c,b,.5)
+            self.assertLess(mid[1],(a[1]+b[1])/2)
+    def test_bezier_endpoints(self):
+        self.assertEqual(bezier((0,0),(5,-9),(10,0),0),(0,0)); self.assertEqual(bezier((0,0),(5,-9),(10,0),1),(10,0))
+
+class WaitTests(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(parse_wait("12"),12); self.assertAlmostEqual(parse_wait("2m59.5s"),179.5)
+        self.assertEqual(parse_wait("1h2m"),3720); self.assertAlmostEqual(parse_wait("250ms"),.25)
+        for bad in [None,"soon","5 apples"]: self.assertIsNone(parse_wait(bad))
+    def test_format(self):
+        self.assertEqual(fmt_wait(7.2),"8s"); self.assertEqual(fmt_wait(179.5),"3 min"); self.assertEqual(fmt_wait(3720),"1 h 2 min")
+
+class UpdateTests(unittest.TestCase):
+    def rel(self,tag,draft=False,assets=True):
+        a=[{"name":"NebulaDesk-Setup-x64.exe","browser_download_url":f"https://github.com/x/releases/download/{tag}/NebulaDesk-Setup-x64.exe"},
+           {"name":"SHA256SUMS.txt","browser_download_url":f"https://github.com/x/releases/download/{tag}/SHA256SUMS.txt"}] if assets else []
+        return {"tag_name":tag,"draft":draft,"prerelease":True,"assets":a,"html_url":"https://github.com/x/releases/tag/"+tag}
+    def test_newest_newer(self):
+        u=pick_update([self.rel("v0.4.0"),self.rel("v0.5.1"),self.rel("v0.5.0")],"0.4.0")
+        self.assertEqual(u.version,"0.5.1"); self.assertTrue(u.installer.endswith("v0.5.1/NebulaDesk-Setup-x64.exe"))
+    def test_none_when_current(self): self.assertIsNone(pick_update([self.rel("v0.4.0"),self.rel("v0.3.0")],"0.4.0"))
+    def test_skips_drafts_and_missing_assets(self):
+        self.assertIsNone(pick_update([self.rel("v0.9.0",draft=True),self.rel("v0.8.0",assets=False)],"0.4.0"))
+    def test_skipped_version(self): self.assertIsNone(pick_update([self.rel("v0.5.0")],"0.4.0",skipped="v0.5.0"))
+    def test_rejects_foreign_urls(self):
+        r=self.rel("v0.5.0"); r["assets"][0]["browser_download_url"]="https://evil.example/setup.exe"
+        self.assertIsNone(pick_update([r],"0.4.0"))
+    def test_checksum(self):
+        h="a"*64
+        self.assertEqual(checksum_for(f"{h}  NebulaDesk-Setup-x64.exe\n{'b'*64}  other.zip","NebulaDesk-Setup-x64.exe"),h)
+        self.assertIsNone(checksum_for("nope","NebulaDesk-Setup-x64.exe"))
+    def test_versions(self): self.assertGreater(parse_version("v0.10.0"),parse_version("0.9.9")); self.assertIsNone(parse_version("latest"))
+
 if __name__=="__main__": unittest.main()
