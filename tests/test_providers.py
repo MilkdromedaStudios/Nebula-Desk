@@ -57,7 +57,7 @@ class OtherProviders(unittest.TestCase):
         sent = []
         def post(url, **kw): sent.append((url, json.loads(json.dumps(kw)))); return replies.pop(0)
         with mock.patch("nebula.agent.requests.get", return_value=models(*model_ids)) as g, mock.patch("nebula.agent.requests.post", side_effect=post):
-            a = Agent(); out = a.ask(api, "hi", image, (), False, False, toolbox)
+            a = Agent(); out = a.ask(api, "Describe this image" if image else "Explain how a rainbow forms", image, (), False, False, toolbox)
         return a, out, sent, g
 
     def test_requests_go_to_the_provider_with_its_key_and_limits(self):
@@ -72,7 +72,7 @@ class OtherProviders(unittest.TestCase):
     def test_needs_a_model_when_none_can_be_picked(self):
         api = Api(Profile("custom-1", "custom", base="https://x.example/v1"))
         with mock.patch("nebula.agent.requests.get", return_value=models("a", "b")), self.assertRaisesRegex(RuntimeError, "Choose a model"):
-            Agent().ask(api, "hi", None, (), False)
+            Agent().ask(api, "Explain how a rainbow forms", None, (), False)
 
     def png(self):
         b = io.BytesIO(); Image.new("RGB", (64, 64), "white").save(b, "PNG"); return b.getvalue()

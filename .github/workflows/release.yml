@@ -1,4 +1,5 @@
 name: Release
+# Provider tests use non-greeting requests so local small-talk remains offline.
 # Publishes v<nebula.__version__> when a version bump (or this workflow) lands
 # on main; the release creates the tag on that commit. Skips versions that are
 # already released, so ordinary merges never republish. Re-run by hand with
