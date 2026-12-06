@@ -7,7 +7,7 @@ from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRe
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
                                QFileIconProvider, QScrollArea, QFrame, QAbstractButton)
-from . import settings, windows, brand, updater, skills, __version__
+from . import settings, windows, brand, updater, skills, voice, __version__
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
@@ -38,6 +38,8 @@ class Bridge(QObject):
     voice_state = Signal(str)
     voice_text = Signal(str)
     voice_failed = Signal(str)
+    voice_dl_progress = Signal(int)
+    voice_dl_done = Signal(str)
 
 
 def overlay(w):
@@ -845,16 +847,20 @@ class Preferences(GlassDialog):
         self.talk = QComboBox(); self.talk.setFixedWidth(190)
         for code, name in (("voice", "When I talk to it"), ("always", "Always"), ("off", "Off")): self.talk.addItem(name, code)
         self.talk.setCurrentIndex(max(0, self.talk.findData(c["talk"])))
-        s.addWidget(setting_row("Talk back", "Nebula reads its replies aloud with a Windows voice: free, offline, no Groq usage. Esc stops it.", self.talk))
+        s.addWidget(setting_row("Talk back", "Nebula reads its replies aloud on this PC: free, offline, no Groq usage. Esc stops it.", self.talk))
         s.addWidget(divider())
-        speaker = getattr(app, "speaker", None)
-        self.tts_voice = QComboBox(); self.tts_voice.setFixedWidth(190); self.tts_voice.addItem("Windows default", "")
-        for name in (speaker.voices() if speaker else []): self.tts_voice.addItem(name, name)
-        self.tts_voice.setCurrentIndex(max(0, self.tts_voice.findData(c["tts_voice"])))
+        speaker = getattr(app, "speaker", None); self.speaker = speaker
+        self.get_voice = QPushButton(); self.get_voice.clicked.connect(self.download_voice)
+        self.voice_status = setting_row("Natural voice", " ", self.get_voice); s.addWidget(self.voice_status)
+        self.voice_note = self.voice_status.findChild(QLabel, "muted"); self.refresh_voice()
+        bridge = getattr(app, "bridge", None)
+        if bridge: bridge.voice_dl_progress.connect(self.voice_progress); bridge.voice_dl_done.connect(self.voice_done)
+        s.addWidget(divider())
+        self.tts_voice = QComboBox(); self.tts_voice.setFixedWidth(190); self.fill_voices(c["tts_voice"])
         self.tts_rate = QSpinBox(); self.tts_rate.setRange(-5, 5); self.tts_rate.setValue(c["tts_rate"]); self.tts_rate.setFixedWidth(70)
         test = QPushButton("Test"); test.setObjectName("ghost")
-        test.clicked.connect(lambda: speaker and speaker.speak("Hi, I'm Nebula. This is how I'll sound.", self.tts_voice.currentData() or "", self.tts_rate.value() * 2))
-        s.addWidget(setting_row("Voice", "Add more in Windows Settings → Time & language → Speech.", self.tts_voice))
+        test.clicked.connect(lambda: speaker and speaker.speak("Hi, I'm Nebula. This is how I'll sound when I answer you.", self.tts_voice.currentData() or "", self.tts_rate.value(), self.voice_lang.currentData() or "en"))
+        s.addWidget(setting_row("Voice", "Natural voices sound human; Windows voices are the classic ones.", self.tts_voice))
         s.addWidget(divider())
         s.addWidget(setting_row("Speaking speed", "−5 slowest, 0 normal, 5 fastest.", [self.tts_rate, test]))
         s = section("Cursor")
@@ -917,6 +923,23 @@ class Preferences(GlassDialog):
             windows.set_searchbox_mode(2); settings.save(self.app.cfg); self.native.setEnabled(False); self.native.setText("Applied")
             self.app.tray.showMessage("Nebula Desk", "Windows Search now shows a search box. If it doesn't update, sign out or restart Explorer.")
         except Exception as e: warning("Couldn't change Windows Search", str(e))
+    def fill_voices(self, current):
+        self.tts_voice.clear()
+        for name, value in (self.speaker.choices() if self.speaker else [("Best available", "")]): self.tts_voice.addItem(name, value)
+        self.tts_voice.setCurrentIndex(max(0, self.tts_voice.findData(current)))
+    def refresh_voice(self, pct=0, error=""):
+        if voice.installed():
+            note, label, enabled = "Installed. It runs on this PC: free, offline, and no Groq usage.", "Installed", False
+        elif getattr(self.app, "voice_downloading", False):
+            note, label, enabled = f"Downloading… {pct}% of {voice.SIZE_MB} MB. You can close Settings meanwhile.", "Downloading…", False
+        else:
+            note, label, enabled = error or f"A human-sounding voice that runs on this PC. One-time {voice.SIZE_MB} MB download from Hugging Face.", "Download", True
+        self.voice_note.setText(note); self.get_voice.setText(label); self.get_voice.setEnabled(enabled)
+    def download_voice(self):
+        self.app.download_voice(); self.refresh_voice()
+    def voice_progress(self, pct): self.refresh_voice(pct)
+    def voice_done(self, error):
+        self.refresh_voice(error=error); self.fill_voices("" if not error else (self.tts_voice.currentData() or ""))
     def pick(self):
         p, _ = QFileDialog.getOpenFileName(self, "Choose cursor", "", "Cursor graphics (*.png *.jpg *.jpeg *.webp *.gif *.ico *.cur *.ani *.bmp);;All files (*)",
                                            options=QFileDialog.Option.DontUseNativeDialog)
@@ -946,7 +969,8 @@ class Controller(QObject):
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
         self.status = ""; self.hovering = False; self.box = None
         self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
-        self.speaker = windows.Speaker(); self.via_voice = False; self.talking = False; self.last_model = ""
+        natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
+        self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
         self.update = None; self.updating = False; self.notified_version = ""
         try: self.cursor = Cursor(self.cfg)
         except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
@@ -975,6 +999,7 @@ class Controller(QObject):
         b.result.connect(self.receive); b.progress.connect(self.progress); b.voice_level.connect(self.voice_level); b.voice_state.connect(self.bar.set_listening); b.voice_text.connect(self.voice_text); b.voice_failed.connect(self.voice_failed); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
         b.apps.connect(self.got_apps); b.acted.connect(self.action_done)
         b.update_found.connect(self.update_found); b.update_progress.connect(self.update_progress); b.update_ready.connect(self.update_ready)
+        b.voice_dl_progress.connect(self.voice_dl_progress); b.voice_dl_done.connect(self.voice_downloaded)
         self.fast = QTimer(self); self.fast.timeout.connect(self.frame); self.fast.start(16)
         self.timer = QTimer(self); self.timer.timeout.connect(self.layout); self.timer.start(250)
         self.discovery = QTimer(self); self.discovery.timeout.connect(self.discover); self.discovery.start(2500); self.discover()
@@ -1074,8 +1099,12 @@ class Controller(QObject):
         mode = self.cfg.get("talk", "voice")
         self.talking = mode == "always" or (mode == "voice" and via_voice)
         c = self.cfg
-        self.cursor.say = (lambda t: self.speaker.speak(speakable(t), c.get("tts_voice", ""), c.get("tts_rate", 0) * 2)) if self.talking else None
+        lang = c.get("voice_lang") or "en"
+        self.cursor.say = (lambda t: self.speaker.speak(speakable(t), c.get("tts_voice", ""), c.get("tts_rate", 0), lang)) if self.talking else None
         self.cursor.saying = self.speaker.speaking if self.talking else None
+        if self.talking and windows.WIN and not self.voice_tipped and not voice.installed() and getattr(self, "tray", None):
+            self.voice_tipped = True
+            self.tray.showMessage("Nebula Desk", "Want Nebula to sound more human? Settings → Voice → Natural voice → Download (free, runs on this PC).")
 
     # --------------------------------------------------------- commands ---
     def focus_input(self):
@@ -1092,6 +1121,7 @@ class Controller(QObject):
         usage.begin()
         if not self.cfg.get("voice", True): self.toast("Voice input is off. Turn it on in Settings → Voice."); return
         if not self.key: self.open_settings(); return
+        if self.cfg.get("talk", "voice") != "off": self.speaker.warm()   # load the voice while the user talks
         if self.hidden: self.hidden = False; self.bar.state = None; self.layout()
         self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.bar.set_listening("listening")
         key = self.key; lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop
@@ -1166,6 +1196,7 @@ class Controller(QObject):
         if not self.key: self.bar.entry.setText(prompt); self.open_settings(); return
         if not self.via_voice: usage.begin()   # a spoken request also counts its transcription
         self.speaker.stop(); self.talk_mode(self.via_voice); self.via_voice = False
+        if self.talking: self.speaker.warm()
         self.box = None; self.busy = True; self.bar.busy(True); self.cursor.clear(); self.capture_rect = None; self.stop_action.setEnabled(True)
         self.allow = bool(self.cfg["actions"] and wants_action(prompt))
         self.target_fg = self.prev_fg
@@ -1304,6 +1335,24 @@ class Controller(QObject):
         self.out(lambda: self.cursor.go(c, hello))
 
     # ----------------------------------------------------------- updates ---
+    def download_voice(self):
+        """Fetch the natural voice in the background (Settings → Voice)."""
+        if self.voice_downloading or voice.installed(): return
+        self.voice_downloading = True; b = self.bridge; last = [-1]
+        def progress(done, total):
+            pct = int(done * 100 / total) if total else 0
+            if pct != last[0]: last[0] = pct; b.voice_dl_progress.emit(pct)
+        def work():
+            try: voice.download(progress); b.voice_dl_done.emit("")
+            except Exception as e: b.voice_dl_done.emit("Download failed: " + (str(e)[:160] or "network error") + " Press Download to try again.")
+        threading.Thread(target=work, daemon=True).start()
+    def voice_dl_progress(self, pct): self.tray.setToolTip(f"Nebula Desk · downloading natural voice {pct}%")
+    def voice_downloaded(self, error):
+        self.voice_downloading = False; self.tray.setToolTip(f"Nebula Desk {__version__}")
+        if error: self.tray.showMessage("Nebula Desk", error); return
+        if self.speaker.natural: self.speaker.natural.error = ""
+        self.speaker.warm()
+        self.tray.showMessage("Nebula Desk", "Nebula's natural voice is ready. Pick a different one in Settings → Voice.")
     def check_updates(self, manual=False):
         if self.updating or (not manual and not self.cfg.get("updates", True)): return
         skipped = "" if manual else self.cfg.get("skipped_version", "")
