@@ -1,9 +1,9 @@
 """A vector pet cursor with a precise top-left pointing tip and a glass home."""
 import math
-from PySide6.QtCore import Qt, QPointF, QRectF
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QLinearGradient
-from PySide6.QtWidgets import QWidget, QLabel, QHBoxLayout, QLineEdit, QPushButton, QProgressBar
-from .glass import GlassDialog
+from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QLinearGradient, QCursor, QGuiApplication
+from PySide6.QtWidgets import QWidget, QLabel, QHBoxLayout, QVBoxLayout, QLineEdit, QPushButton, QProgressBar
+from .glass import STYLE, SHADOW, draw_panel
 from . import brand
 
 def paint_pet(p, rect, mood="happy", blink=False, palette=None, pointing=True):
@@ -49,16 +49,34 @@ class Avatar(QWidget):
         super().__init__(parent); self.companion=companion; self.mood="happy"; self.setFixedSize(88,88)
     def paintEvent(self,event):
         p=QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(139,92,246,36)); p.drawEllipse(QRectF(2,2,84,84))
-        paint_pet(p,QRectF(12,12,64,64),self.mood,palette=self.companion.palette)
+        p.setBrush(QColor(139,92,246,36)); p.drawEllipse(QRectF(self.rect()).adjusted(2,2,-2,-2))
+        paint_pet(p,QRectF(self.rect()).adjusted(9,9,-9,-9),self.mood,palette=self.companion.palette)
         p.end()
 
-class PetHome(GlassDialog):
+def popup_position(anchor, size, area):
+    """Choose the side facing into the work area (also for top/side trays)."""
+    if anchor.isEmpty(): anchor=QRect(area.center(),area.center())
+    c=anchor.center(); w,h=size.width(),size.height()
+    candidates=[QPoint(c.x()-w//2,anchor.top()-h-5),QPoint(c.x()-w//2,anchor.bottom()+6),
+                QPoint(anchor.left()-w-5,c.y()-h//2),QPoint(anchor.right()+6,c.y()-h//2)]
+    # Prefer the direction away from the nearest work-area edge.
+    distances=[abs(c.y()-area.bottom()),abs(c.y()-area.top()),abs(c.x()-area.right()),abs(c.x()-area.left())]
+    for i in sorted(range(4),key=lambda i:distances[i]):
+        pos=candidates[i]
+        if area.contains(QRect(pos,size)): return pos
+    pos=candidates[min(range(4),key=lambda i:distances[i])]
+    return QPoint(max(area.left(),min(pos.x(),area.right()-w+1)),max(area.top(),min(pos.y(),area.bottom()-h+1)))
+
+class PetHome(QWidget):
+    """Native Qt popup, not a dialog: closes on outside click or Escape."""
     def __init__(self,app):
-        super().__init__("Companion","A little friend for your desktop. Your AI works the same at every level.")
-        self.app=app; self.setMinimumWidth(400)
-        row=QHBoxLayout(); self.avatar=Avatar(app.pet); row.addWidget(self.avatar)
-        from PySide6.QtWidgets import QVBoxLayout
+        super().__init__(None,Qt.WindowType.Popup|Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setStyleSheet(STYLE); self.app=app; self.setFixedWidth(326)
+        self.setAccessibleName("Nebula companion menu")
+        self.body=QVBoxLayout(self); self.body.setContentsMargins(SHADOW+12,SHADOW+9,SHADOW+12,SHADOW+10); self.body.setSpacing(9)
+        row=QHBoxLayout(); self.avatar=Avatar(app.pet); self.avatar.setFixedSize(64,64); row.addWidget(self.avatar)
+
         info=QVBoxLayout(); self.name=QLineEdit(app.pet.name); self.name.setMaxLength(24); self.name.setAccessibleName("Companion name")
         self.name.editingFinished.connect(self.rename); info.addWidget(self.name)
         self.rank=QLabel(); self.rank.setStyleSheet("font-size:15px;font-weight:600;color:#d5c6ff;"); info.addWidget(self.rank)
@@ -71,17 +89,35 @@ class PetHome(GlassDialog):
         for key,label in (("pet","♥  Pet"),("feed","✦  Feed"),("play","▷  Play")):
             b=QPushButton(label); b.clicked.connect(lambda checked=False,k=key:self.interact(k)); row.addWidget(b)
         self.body.addLayout(row)
-        hint=QLabel("Completed AI tasks earn 10 XP and 3 Stardust. New colors unlock at levels 5, 15 and 30. Snacks are always available. No decay, no chores, no API calls for care.")
-        hint.setWordWrap(True); hint.setObjectName("muted"); self.body.addWidget(hint)
         self.toggle=QPushButton(); self.toggle.clicked.connect(self.toggle_mode); self.body.addWidget(self.toggle)
+        row=QHBoxLayout()
+        ask=QPushButton("Ask Nebula"); ask.clicked.connect(lambda:self.command("focus_input")); row.addWidget(ask)
+        self.recall=QPushButton("Come out"); self.recall.clicked.connect(lambda:self.command("toggle_pet_presence")); row.addWidget(self.recall)
+        self.body.addLayout(row)
+        settings=QPushButton("Settings"); settings.setObjectName("ghost"); settings.clicked.connect(lambda:self.command("open_settings")); self.body.addWidget(settings)
         self.refresh()
+    def paintEvent(self,event):
+        p=QPainter(self); draw_panel(p,QRectF(self.rect()).adjusted(SHADOW,SHADOW,-SHADOW,-SHADOW),14,fill=QColor(26,25,38,245)); p.end()
+    def open_at(self,anchor):
+        if anchor.isEmpty(): anchor=QRect(QCursor.pos(),QCursor.pos())
+        scr=QGuiApplication.screenAt(anchor.center()) or QGuiApplication.primaryScreen()
+        self.adjustSize(); self.move(popup_position(anchor,self.size(),scr.availableGeometry()))
+        self.show(); self.raise_(); self.setFocus(Qt.FocusReason.PopupFocusReason)
+    def keyPressEvent(self,event):
+        if event.key()==Qt.Key.Key_Escape: self.hide(); event.accept()
+        else: super().keyPressEvent(event)
+    def command(self,name):
+        self.hide(); getattr(self.app,name)()
     def rename(self):
         self.app.pet.name=self.name.text().strip()[:24] or "Nebula"; self.name.setText(self.app.pet.name); self.app.save_pet()
     def refresh(self):
         p=self.app.pet; self.rank.setText(f"Level {p.level} · {p.stage}"); self.dust.setText(f"✦ {p.dust} Stardust")
         self.xp.setValue(p.progress); self.detail.setText(f"{p.progress}/50 XP · {p.tasks} tasks · {p.pats} pats · {p.games} games")
         self.avatar.update(); self.toggle.setText("Turn pet appearance off" if self.app.cfg.get("pet_mode",True) else "Turn pet appearance on")
+        c=getattr(self.app,"cursor",None)
+        self.recall.setText("Send home" if c and c.isVisible() and not c.home else "Come out")
     def interact(self,kind):
+        if not getattr(self.app,"busy",False): self.hide()
         self.message.setText(self.app.pet_care(kind)); self.avatar.mood={"pet":"happy","feed":"feed","play":"play"}[kind]; self.refresh()
     def toggle_mode(self):
         self.app.set_pet_mode(not self.app.cfg.get("pet_mode",True)); self.refresh()

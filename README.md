@@ -3,7 +3,7 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.11.0 · Windows 10/11 x64
+Milkdromeda Studios · v0.11.1 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screen when you allow it, and can click and type for you, but only when you ask.
 
@@ -47,7 +47,7 @@ The Win key still opens normal Start search, and Nebula steps aside while Start 
 
 ## Your companion
 
-Nebula is now a little expressive cursor pet by default. The home icon in the search bar has a face, and the flying default cursor blinks, smiles, and looks curious or thoughtful. Right-click the tray icon → **♥ Companion home…** to rename it, pet it, feed it Stardust, or play a short desktop flight. Care is local and never sends a prompt to an AI provider. Completed AI tasks give 10 XP and 3 Stardust; every 50 XP is a level. Comet (level 5), Nova (15), and Celestial (30) unlock automatic cosmetic colors. There is no decay, obligation, payment or functionality gate. Progress is saved in `%LOCALAPPDATA%\NebulaDesk\companion.json`. Turn **Pet appearance** off in the tray to restore the regular cursor. Imported skins and non-default cursor styles remain unchanged. Reduce motion still works.
+Nebula is now a little expressive cursor pet by default. The sparkle in the search bar briefly shows a face and then returns to the sparkle, and the flying default cursor blinks, smiles, and looks curious or thoughtful. Left-click the tray icon (or right-click → **♥ Companion home…**) to open a small tray-anchored popover, rename it, pet it, feed it Stardust, or play a short desktop flight. Click outside or press Escape to dismiss. After a reply disappears, the companion stays on screen for eight seconds by default. In Settings → Companion, adjust the delay (0–120 seconds) or turn Return to taskbar off to keep it outside. Use Come out / Send home in the popover for manual control. Care is local and never sends a prompt to an AI provider. Completed AI tasks give 10 XP and 3 Stardust; every 50 XP is a level. Comet (level 5), Nova (15), and Celestial (30) unlock automatic cosmetic colors. There is no decay, obligation, payment or functionality gate. Progress is saved in `%LOCALAPPDATA%\NebulaDesk\companion.json`. Turn **Pet appearance** off in the tray to restore the regular cursor. Imported skins and non-default cursor styles remain unchanged. Reduce motion still works.
 
 ## Nebula's cursor
 

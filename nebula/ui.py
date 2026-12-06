@@ -643,8 +643,8 @@ class SearchBar(QWidget):
         self.setMouseTracking(True); self.setCursor(Qt.CursorShape.IBeamCursor)
         self.popup.set_compact(False); self.chip = ""
         self.glow = 0.0; self.glow_timer = QTimer(self); self.glow_timer.setInterval(16); self.glow_timer.timeout.connect(self.glow_step)
-        self.pet_palette = None; self.pet_awake = False
-        self.pet_timer = QTimer(self); self.pet_timer.setInterval(240); self.pet_timer.timeout.connect(lambda: self.update() if self.isVisible() and self.cfg.get("pet_mode",True) else None); self.pet_timer.start()
+        self.pet_palette = None; self.pet_awake = False; self.pet_until = 0.0
+        self.pet_timer = QTimer(self); self.pet_timer.setSingleShot(True); self.pet_timer.timeout.connect(self.update)
         self.cool_until = 0.0; self.cool_timer = QTimer(self); self.cool_timer.setInterval(1000); self.cool_timer.timeout.connect(self.cool_step)
         self.is_busy = False; self.listening = ""
         self.mic = MicButton(self); self.mic.setVisible(bool(cfg.get("voice", True)))
@@ -709,12 +709,17 @@ class SearchBar(QWidget):
             p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(139, 92, 246, 60 if self.dark else 40)); p.drawRoundedRect(box, 8, 8)
             p.setPen(QColor(brand.LILAC if self.dark else "#5b21b6")); p.drawText(box, Qt.AlignmentFlag.AlignCenter, self.chip)
         p.end()
+    def flash_pet(self,seconds=4):
+        self.pet_until=time.monotonic()+seconds
+        self.pet_timer.start(max(1,round(seconds*1000))); self.update()
+    def pet_face_visible(self):
+        return self.cfg.get("pet_mode",True) and time.monotonic()<self.pet_until
     def paint_home_pet(self,p,c,s):
-        if not self.cfg.get("pet_mode",True):
+        if not self.pet_face_visible():
             brand.mark(p,QRectF(c.x()-s/2,c.y()-s/2,s,s)); return
         size=min(self.height()-4, max(16,s*1.22))
-        mood="thinking" if self.is_busy or self.listening else "happy" if self.pet_awake or self.hover else "sleep"
-        paint_pet(p,QRectF(c.x()-size/2,c.y()-size/2,size,size),mood,blink=not self.cfg.get("reduce_motion") and time.monotonic()%4.5<.18,palette=self.pet_palette,pointing=False)
+        mood="thinking" if self.is_busy or self.listening else "happy"
+        paint_pet(p,QRectF(c.x()-size/2,c.y()-size/2,size,size),mood,palette=self.pet_palette,pointing=False)
     def pill(self):
         """The visible pill: slim and centred in the taskbar slot. The window
         itself still covers the whole native Search button to catch clicks."""
@@ -736,7 +741,7 @@ class SearchBar(QWidget):
         return QPoint(x, g.bottom() + 24 if geo.center().y() > g.center().y() else g.top() - 24)
     def absorb(self):
         """Flash when Nebula flies home (or leaves)."""
-        self.glow = 1.0; self.glow_timer.start(); self.update()
+        self.glow = 1.0; self.glow_timer.start(); self.flash_pet()
     def glow_step(self):
         self.glow = max(0.0, self.glow - 0.016 / .6); self.update()
         if self.glow <= 0: self.glow_timer.stop()
@@ -767,7 +772,7 @@ class SearchBar(QWidget):
                      .get(top.kind if top else classify(q), "Ask")) if q and self.width() > 200 and not self.compact else ""
         w = QFontMetrics(QApplication.font()).horizontalAdvance(self.chip) + 30 if self.chip else 10
         self.layout().setContentsMargins(34, 0, w + self.mic_space(), 0); self.update()
-    def enterEvent(self, e): self.hover = True; self.update()
+    def enterEvent(self, e): self.hover = True; self.flash_pet()
     def leaveEvent(self, e): self.hover = False; self.update()
 
     # ---------------------------------------------------------- input ---
@@ -1090,6 +1095,13 @@ class Preferences(GlassDialog):
         for control in (self.speed, self.trail):
             control.setDisabled(self.reduce_motion.isChecked())
             self.reduce_motion.toggled.connect(control.setDisabled)
+        s = section("Companion")
+        self.pet_return = Toggle(c.get("pet_return",True)); self.pet_return.setAccessibleName("Return companion to taskbar")
+        s.addWidget(setting_row("Return to taskbar", "When off, Nebula stays on your desktop after a task.",self.pet_return))
+        s.addWidget(divider())
+        self.pet_linger = QSpinBox(); self.pet_linger.setRange(0,120); self.pet_linger.setSuffix(" s"); self.pet_linger.setValue(c.get("pet_linger",8)); self.pet_linger.setFixedWidth(85); self.pet_linger.setAccessibleName("Time to stay before returning")
+        self.pet_linger.setEnabled(self.pet_return.isChecked()); self.pet_return.toggled.connect(self.pet_linger.setEnabled)
+        s.addWidget(setting_row("Stay out for", "Extra time after the reply disappears.",self.pet_linger))
         s = section("Search bar")
         self.mode = QComboBox(); self.mode.addItems(["Adopt Windows Search", "Manual on taskbar", "Floating"]); self.mode.setFixedWidth(190)
         self.mode.setCurrentIndex(["auto", "manual", "floating"].index(c["mode"]))
@@ -1278,6 +1290,7 @@ class Preferences(GlassDialog):
                 frames = []
             c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=skin_path, trail=self.trail.isChecked(), **self.cursor_cfg(),
                      size=self.cursor_size.value(), speed=self.speed.value(), reduce_motion=self.reduce_motion.isChecked(), width=self.bar_width.value(),
+                     pet_return=self.pet_return.isChecked(), pet_linger=self.pet_linger.value(),
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
                      web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked(),
                      voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "",
@@ -1286,7 +1299,9 @@ class Preferences(GlassDialog):
                 if k != self.saved_keys.get(pid, settings.get_key(pid)): settings.set_key(k, pid)
             settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
-        self.app.cfg.update(c); self.app.load_provider(); self.app.cursor.reload(frames); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
+        self.app.cfg.update(c); self.app.load_provider(); self.app.cursor.reload(frames); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic()
+        if hasattr(self.app,"apply_pet_presence"): self.app.apply_pet_presence()
+        self.accept()
 
 
 # ============================================================ controller ===
@@ -1299,6 +1314,7 @@ class Controller(QObject):
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
         self.status = ""; self.hovering = False; self.box = None
         self.pet_file = settings.ROOT / "companion.json"; self.pet = Companion.load(self.pet_file); self.pet_dialog = None
+        self.pet_return_timer=QTimer(self); self.pet_return_timer.setSingleShot(True); self.pet_return_timer.timeout.connect(self.return_pet_now)
         self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
         natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
         self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
@@ -1306,7 +1322,7 @@ class Controller(QObject):
         self.cursor = Cursor(self.cfg)
         self.cursor.home = True   # Nebula starts tucked into the search bar
         self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result); self.bar.mic.clicked.connect(self.voice)
-        self.bar.reposition()
+        self.bar.reposition(); self.bar.flash_pet()
         self.refresh_pet()
         self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip(f"Nebula Desk {__version__}")
         m = self.menu = QMenu(); m.setWindowFlag(F.FramelessWindowHint, True); m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(STYLE)
@@ -1348,7 +1364,7 @@ class Controller(QObject):
     def sync_menu(self):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
     def activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.Trigger: self.focus_input()
+        if reason == QSystemTrayIcon.ActivationReason.Trigger: self.open_pet()
 
     # ------------------------------------------------------------ pet ---
     def refresh_pet(self):
@@ -1365,17 +1381,29 @@ class Controller(QObject):
         try: settings.save(self.cfg)
         except OSError as e: self.tray.showMessage("Companion settings",str(e))
         if hasattr(self,"pet_toggle"): self.pet_toggle.setChecked(bool(enabled))
-        self.refresh_pet()
+        if enabled: self.bar.flash_pet()
+        self.refresh_pet(); self.apply_pet_presence()
     def open_pet(self):
-        if self.pet_dialog: self.pet_dialog.show(); self.pet_dialog.raise_(); self.pet_dialog.activateWindow(); return
-        self.pet_dialog=PetHome(self); self.pet_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.pet_dialog.finished.connect(self.pet_closed); self.pet_dialog.show(); self.pet_dialog.raise_(); self.pet_dialog.activateWindow()
-    def pet_closed(self,_): self.pet_dialog=None
+        if self.pet_dialog and self.pet_dialog.isVisible():
+            self.pet_dialog.hide(); return
+        if not self.pet_dialog: self.pet_dialog=PetHome(self)
+        self.pet_dialog.refresh(); self.bar.flash_pet(); self.pet_dialog.open_at(self.tray.geometry())
+    def toggle_pet_presence(self):
+        if self.busy or self.listening or self.capturing or self.hidden: return
+        self.pet_return_timer.stop()
+        if self.cursor.isVisible() and not self.cursor.home:
+            self.return_pet_now(force=True); return
+        self.out(lambda:self.cursor.go(self.hover_point(),self.retreat))
+    def apply_pet_presence(self):
+        if self.busy or self.hidden or self.listening or self.capturing: return
+        self.pet_return_timer.stop()
+        if self.cursor.isVisible() and not self.cursor.home and not self.cursor.bubble.isVisible(): self.retreat()
     def pet_care(self,kind):
         if self.busy or self.hidden or self.listening or self.capturing: return "Let me finish what I am doing first."
         if not self.cfg.get("pet_mode",True): self.set_pet_mode(True)
+        self.pet_return_timer.stop()
         message=self.pet.care(kind); self.save_pet(); self.cursor.clear(); self.cursor.pet_mood={"pet":"happy","feed":"feed","play":"play"}[kind]
-        self.bar.pet_awake=True; self.bar.update(); self.talk_mode(False)
+        self.bar.pet_awake=True; self.bar.flash_pet(); self.talk_mode(False)
         def done():
             self.cursor.pet_mood=""; self.bar.pet_awake=False; self.bar.update(); self.finish(); self.retreat()
         def cheer():
@@ -1459,16 +1487,33 @@ class Controller(QObject):
         x = max(g.left() + 40, min(g.right() - 340, h.x() + 30)); y = h.y() + (96 if below else -116)
         return QPoint(x, max(g.top() + 40, min(g.bottom() - 60, y)))
     def out(self, then):
-        """Pop Nebula out of the bar if it's home, then continue."""
+        """Wake the companion and cancel an old scheduled or in-flight return."""
+        self.pet_return_timer.stop()
         c = self.cursor
+        if c.flight and c.flight.get("home"):
+            c.reset_motion(); c.scale=1.0; c.spin=0.0; c.home=False; c.wake(); c.update()
         if c.home or not c.isVisible():
             self.bar.absorb(); c.spawn(self.bar.home_point(), then)
         else: then()
     def retreat(self):
-        """Task over (or Groq needs a rest): fly home and disappear into the bar."""
+        """Leave the pet on screen after the speech card has gone."""
         if self.busy or self.hidden: return
-        self.talk_mode(False)   # the next unprompted bubble only talks in "Always" mode
-        self.cursor.go_home(self.home, self.bar.absorb)
+        self.talk_mode(False)
+        self.pet_return_timer.stop()
+        if not self.cursor.isVisible() or self.cursor.home: return
+        if self.cfg.get("pet_mode",True):
+            self.cursor.pet_mood="happy"; self.cursor.update()
+            if not self.cfg.get("pet_return",True): return
+            delay=max(0,min(120,int(self.cfg.get("pet_linger",8))))
+            if delay: self.pet_return_timer.start(delay*1000); return
+        self.return_pet_now(force=True)
+    def return_pet_now(self,force=False):
+        if self.busy or self.hidden or self.capturing or self.listening or self.cursor.bubble.isVisible():
+            if not force and self.listening and self.cfg.get("pet_return",True): self.pet_return_timer.start(1000)
+            return
+        if not force and not self.cfg.get("pet_return",True): return
+        self.pet_return_timer.stop()
+        self.cursor.pet_mood=""; self.cursor.go_home(self.home,self.bar.absorb)
     # -------------------------------------------------------- providers ---
     def load_provider(self):
         """Profiles from settings and the active one's key."""
@@ -1531,7 +1576,7 @@ class Controller(QObject):
         if not stt: self.toast(f"Voice input needs a Groq or OpenAI key ({self.api().name} can't transcribe speech). Add one in Settings → AI provider."); return
         if self.cfg.get("talk", "voice") != "off": self.speaker.warm()   # load the voice while the user talks
         if self.hidden: self.hidden = False; self.bar.state = None; self.layout()
-        self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.bar.set_listening("listening")
+        self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.bar.set_listening("listening"); self.bar.flash_pet()
         lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop
         def work():
             from .core import VoiceGate, pcm_rms, wav_bytes
@@ -1560,7 +1605,9 @@ class Controller(QObject):
         if self.listening and self.bar.listening == "listening": self.bar.mic.set_state("listening", level)
     def voice_text(self, text):
         self.listening = False; self.bar.set_listening("")
-        if not text: return
+        if not text:
+            if not self.busy and self.cursor.isVisible() and not self.cursor.home: self.retreat()
+            return
         self.via_voice = True; self.bar.reposition(); self.bar.focus_input(); self.bar.entry.setText(text)
         if self.cfg.get("voice_send", True): QTimer.singleShot(150, self.bar.submit)   # same routing as typing + Enter
     def voice_failed(self, msg):
@@ -1595,12 +1642,15 @@ class Controller(QObject):
     def toggle(self):
         if self.busy: return
         self.hidden = not self.hidden
-        if self.hidden: self.cursor.clear(); self.cursor.hide(); self.cursor.home = True; self.bar.hide(); self.bar.popup.hide()
+        if self.hidden:
+            self.pet_return_timer.stop(); self.cursor.clear(); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home = True; self.bar.hide(); self.bar.popup.hide()
+            if self.pet_dialog: self.pet_dialog.hide()
         else: self.bar.state = None; self.layout()
 
     # -------------------------------------------------------- AI round ---
     def submit(self, prompt):
         if self.busy: return
+        self.pet_return_timer.stop()
         if not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return
         if not self.via_voice: usage.begin()   # a spoken request also counts its transcription
         self.speaker.stop(); self.talk_mode(self.via_voice); self.via_voice = False
@@ -1829,7 +1879,7 @@ class Controller(QObject):
     def reply_closed(self, _): self.reply_dialog = None
     def quit(self):
         self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop()
-        self.voice_stop.set()
+        self.voice_stop.set(); self.pet_return_timer.stop()
         if self.pet_dialog: self.pet_dialog.close()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
         if self.voice_key_ok: windows.unregister(self.bar.winId(), windows.HOTKEY_VOICE)

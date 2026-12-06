@@ -103,3 +103,9 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Fresh/default cursor: visible eyes and expression in both the taskbar icon and the flying pointer. Custom cursor images, classic styles, and Reduce Motion still work.
 - Tray → Companion home: rename, pet, feed, and play. Each interaction is local; no AI provider call. Play flies and returns home, while native Win search still works. Try while an AI task is running: care must not interrupt it.
 - Finish a successful AI request: +10 XP and +3 Stardust; failed or cancelled requests earn nothing. Level changes update the pet color. Restart and verify persistence. Disable pet appearance from the tray; normal assistant features remain available.
+
+## v0.11.1 companion popover
+
+- Left-click tray: compact glass popup attached to the tray icon, no title bar or taskbar button; Escape/outside click closes. Right-click still opens the regular menu. Ask and Settings buttons work. Check bottom, top, side taskbars and overflow tray.
+- Face flashes for four seconds on arrival or hover then becomes the sparkle, including when the pointer stays hovering. No continuous polling when idle.
+- On a completed task or care animation, speech disappears, then the pet waits eight seconds and returns. Change stay time to zero and to 20 seconds. Turn Return to taskbar off, verify it stays and Send home works. Begin another prompt during the waiting time or return flight: old return must not hide the new task. Verify Reduce Motion and native Win search.
