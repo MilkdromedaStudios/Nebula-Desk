@@ -115,6 +115,14 @@ def render_pointer(length, dpr=1.0, glow=False, pad=None, fill=None, outline="#f
     return pm, QPointF(pad, pad)
 
 
+def render_cursor(size, dpr, cfg):
+    """Render the built-in cursor, including its shadow, in a size-pixel box."""
+    pad = size * .23
+    fill, outline, _ = cursor_colors(cfg)
+    return render_pointer(size - 2 * pad, dpr, pad=pad, fill=fill, outline=outline,
+                          glow=cfg.get("cursor_style", "nebula") in ("nebula", "custom"))
+
+
 def paint_icon(p, size):
     """App icon: deep-space squircle, nebula glow, pointer and sparkle."""
     p.save(); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.scale(size / 256, size / 256)
