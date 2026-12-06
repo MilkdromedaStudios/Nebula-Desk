@@ -58,7 +58,11 @@ If Groq's free-plan limit is reached, Nebula says so and flies home to rest. The
 - Nebula acts only when your prompt asks it to, for example "click Save", "type my address into this box" or "open Notepad and type hello". Questions such as "where do I click?" only get pointing and explaining. Code and the model's instructions both enforce this.
 - It takes at most 6 actions per request, paced so you can watch each one. Allowed actions are click, double-click, right-click, scroll, type, key combinations (never the Windows key), launching a Start app, and a short wait.
 - **Your mouse stays yours.** Clicks and scrolling go through Windows UI Automation: Nebula invokes, toggles, selects or focuses the element directly, so you can keep moving your mouse. Only when an element doesn't support that does Nebula borrow the pointer for about 20 ms and put it straight back. Typing stops if you switch to another window, so it never types into the wrong place.
-- Clicking needs Screen vision. Press **Esc** or choose Tray → **Stop** to end an action sequence straight away. You can turn the feature off in Settings or from the tray.
+- Clicking needs Screen vision, or Read app controls (see Tools). Press **Esc** or choose Tray → **Stop** to end an action sequence straight away. You can turn the feature off in Settings or from the tray.
+
+## Screen vision, only when it's needed
+
+With Screen vision on, Nebula takes the screenshot locally the moment you press Enter. A small, fast model (gpt-oss-20b) then decides whether your request is actually about what's on screen. A question like "What is the best coding agent by benchmark?" is answered without the screenshot: no OCR runs, no image is uploaded, and the faster text model answers. "What's this error?" or "where's the Save button?" uses the screenshot as before. Obvious references to the screen ("on my screen", "this window", "click here") skip the check. If the check fails, Nebula looks at the screen, so nothing breaks.
 
 ## Tools: web search, app controls and learning
 
@@ -101,6 +105,6 @@ Designed for stable and Insider Beta Windows builds using documented Win32 calls
 
 ## Privacy
 
-With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to Groq (or DuckDuckGo or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to Groq when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. The update check sends an anonymous request to the GitHub API.
+With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to Groq (or DuckDuckGo or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to Groq when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. The update check sends an anonymous request to the GitHub API.
 
 See LICENSE.

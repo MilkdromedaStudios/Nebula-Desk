@@ -135,3 +135,38 @@ class Toolbox_(unittest.TestCase):
             skills.forget(); self.assertEqual(skills.count(), 0)
 
 if __name__ == "__main__": unittest.main()
+
+class ScreenRouting(unittest.TestCase):
+    def test_hint(self):
+        for p in ["what's on my screen?", "explain this error", "where is the save button", "click here", "summarize this page",
+                  "what does this window do", "translate that", "what am I looking at"]:
+            self.assertTrue(screen_hint(p), p)
+        for p in ["What is the best coding agent by benchmark?", "write a haiku about rain", "what's 15% of 80", "open notepad",
+                  "here's a question: who won the 2022 world cup?", "explain this code:\ndef f(): pass", "where were the 2024 olympics held"]:
+            self.assertFalse(screen_hint(p), p)
+    def test_parse_route(self):
+        self.assertFalse(parse_route('{"screen": false}')); self.assertTrue(parse_route('{"screen": true}'))
+        self.assertTrue(parse_route("not sure")); self.assertTrue(parse_route('{"screen": "no"}'))
+    def router(self, *posts):
+        a = Agent(); get = mock.patch("nebula.agent.requests.get", return_value=MODELS); post = mock.patch("nebula.agent.requests.post", side_effect=list(posts))
+        return a, get, post
+    def test_router_skips_screen_for_general_questions(self):
+        a, get, post = self.router(reply('{"screen": false}'))
+        with get, post as p:
+            self.assertFalse(a.needs_screen("k", "What is the best coding agent by benchmark?"))
+        sent = p.call_args.kwargs["json"]; self.assertEqual(sent["model"], "openai/gpt-oss-20b"); self.assertEqual(sent["reasoning_effort"], "low")
+        self.assertNotIn("image_url", json.dumps(sent))
+    def test_obvious_screen_requests_skip_the_router(self):
+        a, get, post = self.router()
+        with get, post as p: self.assertTrue(a.needs_screen("k", "what's this error on my screen?"))
+        p.assert_not_called()
+    def test_router_failure_falls_back_to_looking(self):
+        a, get, post = self.router(Resp({}, 500))
+        with get, post: self.assertTrue(a.needs_screen("k", "is it good?"))
+        a, get, post = self.router(Resp({}, 429, {"retry-after": "9"}))
+        with get, post, self.assertRaises(RateLimited): a.needs_screen("k", "is it good?")
+    def test_model_list_is_cached(self):
+        a = Agent()
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS) as g:
+            a.models("k"); a.models("k"); self.assertEqual(g.call_count, 1)
+            a.models("other"); self.assertEqual(g.call_count, 2)

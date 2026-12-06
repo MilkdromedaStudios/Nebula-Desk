@@ -1,9 +1,9 @@
 """Groq reasoning with tools (web search, page reading, app inspection, learned
 skills) and local OCR. Never executes generated code."""
-import base64, io, json
+import base64, io, json, time
 import requests
 from PIL import Image
-from .core import choose_model, parse_plan, allowed_actions
+from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM
 from .groq import BASE, RateLimited, check
 from . import skills
 
@@ -28,14 +28,39 @@ Tools (only the ones offered):
 
 
 class Agent:
-    def __init__(self): self.ocr = None
+    def __init__(self): self.ocr = None; self._models = (0.0, "", set())
 
     check = staticmethod(check)   # kept for callers/tests
 
+    def models(self, key):
+        """Groq's active models, cached for 10 minutes per key."""
+        t, k, ids = self._models
+        if k == key and ids and time.monotonic() - t < 600: return ids
+        r = requests.get(BASE + "/models", headers={"Authorization": "Bearer " + key}, timeout=(10, 20)); check(r)
+        ids = {m["id"] for m in r.json()["data"] if m.get("active", True)}
+        self._models = (time.monotonic(), key, ids); return ids
+
+    def needs_screen(self, key, prompt, history=()):
+        """Cheap first pass: does this request need the screenshot at all?
+        Obvious screen references skip the call; otherwise a small, fast model
+        decides. Errors fall back to looking, as before."""
+        if screen_hint(prompt): return True
+        try:
+            model = next((m for m in ROUTER_MODELS if m in self.models(key)), None)
+            if not model: return True
+            turns = [dict(user=str(h.get("user", ""))[:200], assistant=str(h.get("assistant", ""))[:200]) for h in list(history)[-2:] if isinstance(h, dict)]
+            r = requests.post(BASE + "/chat/completions", headers={"Authorization": "Bearer " + key}, timeout=(5, 15), json=dict(
+                model=model, temperature=0, max_completion_tokens=400, reasoning_effort="low", response_format={"type": "json_object"},
+                messages=[dict(role="system", content=ROUTER_SYSTEM),
+                          dict(role="user", content=json.dumps(dict(request=prompt[:1000], previous_turns=turns), ensure_ascii=False))]))
+            check(r)
+            return parse_route(r.json()["choices"][0]["message"].get("content") or "")
+        except RateLimited: raise
+        except Exception: return True
+
     def ask(self, key, prompt, raw, history, ocr_enabled, allow_actions=False, toolbox=None):
         headers = {"Authorization": "Bearer " + key}
-        r = requests.get(BASE + "/models", headers=headers, timeout=(10, 20)); check(r)
-        available = {m["id"] for m in r.json()["data"] if m.get("active", True)}
+        available = self.models(key)
         model = choose_model(available, raw is not None)
         if not model: raise RuntimeError("No supported model is available. Check your Groq key or disable vision.")
         boxes = []; note = ""
