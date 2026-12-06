@@ -2,7 +2,7 @@ import json, os, sys, subprocess
 from pathlib import Path
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NebulaDesk"
 CONFIG=ROOT/"settings.json"
-DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",updates=True,skipped_version="",cursor_path="",trail=True,size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
+DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
 def load():
     try:
         d=json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -17,6 +17,9 @@ def load():
         if not isinstance(c["prev_searchbox"],int) or isinstance(c["prev_searchbox"],bool): c["prev_searchbox"]=None
         if not isinstance(c["cursor_path"],str): c["cursor_path"]=""
         if not isinstance(c["voice_lang"],str) or len(c["voice_lang"])>3: c["voice_lang"]=""
+        if c["talk"] not in ("off","voice","always"): c["talk"]="voice"
+        if not isinstance(c["tts_voice"],str): c["tts_voice"]=""
+        c["tts_rate"]=max(-5,min(5,int(c["tts_rate"]))) if isinstance(c["tts_rate"],(int,float)) and not isinstance(c["tts_rate"],bool) else 0
         return c
     except (OSError,ValueError,TypeError): return DEFAULT.copy()
 def save(c):

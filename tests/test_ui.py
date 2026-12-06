@@ -119,6 +119,14 @@ class UITests(unittest.TestCase):
         b.set_listening(""); self.assertIn("Search or ask",b.entry.placeholderText())
         b.cfg["voice"]=False; b.place_mic(); self.assertFalse(b.mic.isVisible())
         b.popup.close(); b.close()
+    def test_bubble_waits_for_speech(self):
+        c=Cursor(DEFAULT.copy()); said=[]; talking=[True]; done=[]
+        c.say=said.append; c.saying=lambda: talking[0]
+        c.place(QPoint(300,300)); c.show(); c.message("Hello there",lambda: done.append(1),hold=100)
+        QTest.qWait(900); self.assertEqual(said,["Hello there"]); self.assertEqual(done,[])   # still speaking
+        talking[0]=False; QTest.qWait(700); self.assertEqual(done,[1])
+        c.message("Thinking…",persistent=True); self.assertEqual(said,["Hello there"])        # status isn't spoken
+        c.close(); c.bubble.close()
     def test_toggle(self):
         t=Toggle(False); QTest.mouseClick(t,Qt.MouseButton.LeftButton); self.assertTrue(t.isChecked())
     def test_icon_sizes(self):

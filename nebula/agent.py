@@ -1,14 +1,15 @@
 """Groq reasoning with tools (web search, page reading, app inspection, learned
 skills) and local OCR. Never executes generated code."""
-import base64, io, json, time
+import base64, io, json, re, time
 import requests
 from PIL import Image
 from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM, today_context
 from .groq import BASE, RateLimited, check
 from . import skills
 
-MAX_TOOL_ROUNDS = 4     # model turns that may call tools before it must answer
-MAX_CALLS = 3           # tool calls run per turn
+MAX_TOOL_ROUNDS = 3     # model turns that may call tools before it must answer
+MAX_CALLS = 2           # tool calls run per turn
+CODEY = re.compile(r"\b(code|script|function|program|regex|sql|html|css|python|javascript|powershell|bash|class|snippet)\b", re.I)
 SYSTEM = """You are Nebula Desk, a friendly desktop guide with its own on-screen cursor. Your final answer is JSON only:
 {"steps":[{"text":"short helpful sentence","element_id":null,"target_id":null,"x":null,"y":null,"action":null,"value":null}],"code":"","language":"","sources":[]}
 Rules:
@@ -20,7 +21,7 @@ Rules:
 - Use the fewest actions that do exactly what was asked.
 - Never type passwords, payment details or anything the user did not give you. Do not send messages, purchase, delete, or change security settings unless the user explicitly asked for exactly that.
 Tools (only the ones offered):
-- web_search / read_page: look things up when you are unsure, the answer may have changed recently, or you don't know how to operate some software. One or two focused searches are usually enough. List the URLs you relied on in "sources".
+- web_search / read_page: look things up when you are unsure, the answer may have changed recently, or you don't know how to operate some software. Every tool call costs the user's limited quota: usually one search is enough, read a page only when the snippets don't answer it, and never call tools for things you already know well. List the URLs you relied on in "sources".
 - inspect_app: see the user's current app's controls when you need to point at or operate something and are unsure where it is, or there is no screenshot.
 - learned_skills in the request are your own notes from earlier successes; use them, but check they still fit the current controls.
 - remember: when you had to research or inspect to work out how to do something in an app, save the reusable how-to (menu paths, control names, shortcuts). Never store personal data or document contents.
@@ -90,8 +91,8 @@ class Agent:
                     if float(score) < .5: continue
                     x = sum(p[0] for p in poly) / len(poly) / w * 1000
                     y = sum(p[1] for p in poly) / len(poly) / h * 1000
-                    boxes.append(dict(id=len(boxes) + 1, text=str(t)[:160], x=round(max(0, min(1000, x))), y=round(max(0, min(1000, y)))))
-                    if len(boxes) >= 70: break
+                    boxes.append(dict(id=len(boxes) + 1, text=str(t)[:100], x=round(max(0, min(1000, x))), y=round(max(0, min(1000, y)))))
+                    if len(boxes) >= 50: break
             except Exception: note = "OCR unavailable; using image analysis."
         tools = toolbox.names() if toolbox else []
         if toolbox: toolbox.models = available
@@ -99,19 +100,21 @@ class Agent:
         if toolbox and toolbox.learn:
             try: learned = skills.recall(prompt, toolbox.app)
             except Exception: learned = []
-        ctx = dict(today=today_context(), request=prompt, actions_allowed=bool(allow_actions), screenshot=image is not None, previous_turns=list(history)[-4:],
+        ctx = dict(today=today_context(), request=prompt, actions_allowed=bool(allow_actions), screenshot=image is not None, previous_turns=[dict(user=str(h.get("user", ""))[:300], assistant=str(h.get("assistant", ""))[:400]) for h in list(history)[-3:] if isinstance(h, dict)],
                    ocr_observations=boxes, tools=tools)
         if toolbox and toolbox.app: ctx["app"] = dict(name=toolbox.app, title=toolbox.title[:120])
         if learned: ctx["learned_skills"] = learned
         context = json.dumps(ctx, ensure_ascii=False); content = context
         if image is not None:
-            image.thumbnail((1920, 1920)); out = io.BytesIO(); image.save(out, "JPEG", quality=88)
+            image.thumbnail((1280, 1280)); out = io.BytesIO(); image.save(out, "JPEG", quality=80)   # ~half the image tokens of 1920px
             content = [dict(type="text", text=context), dict(type="image_url", image_url={"url": "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()})]
         messages = [dict(role="system", content=SYSTEM), dict(role="user", content=content)]
         specs = toolbox.specs() if toolbox else []
         rounds = 0; repaired = False
+        budget = 4096 if CODEY.search(prompt) else 1500   # reserved output counts against tokens-per-minute
         for _ in range(MAX_TOOL_ROUNDS + 3):
-            payload = dict(model=model, messages=messages, temperature=.35, max_completion_tokens=4096)
+            payload = dict(model=model, messages=messages, temperature=.35, max_completion_tokens=budget)
+            if model.startswith("openai/gpt-oss"): payload["reasoning_effort"] = "low"
             if specs: payload.update(tools=specs, tool_choice="auto" if rounds < MAX_TOOL_ROUNDS else "none")
             else: payload["response_format"] = {"type": "json_object"}
             r = requests.post(BASE + "/chat/completions", headers=headers, json=payload, timeout=(10, 90)); check(r)
@@ -124,7 +127,7 @@ class Agent:
                 for i, c in enumerate(calls):
                     f = c["function"]
                     result = toolbox.run(f.get("name", ""), f.get("arguments")) if i < MAX_CALLS else "Skipped: too many tool calls at once."
-                    messages.append(dict(role="tool", tool_call_id=c.get("id", ""), content=str(result)[:7000]))
+                    messages.append(dict(role="tool", tool_call_id=c.get("id", ""), content=str(result)[:3500]))
                 continue
             reply = msg.get("content") or ""
             try:
