@@ -3,7 +3,8 @@ from urllib.parse import quote_plus
 from PySide6.QtCore import (Qt, QObject, Signal, QTimer, QPoint, QPointF, QRect, QRectF, QPropertyAnimation,
                             QEasingCurve, QElapsedTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, QEvent, QUrl, QFileInfo, QSize)
 from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRegion, QFont, QFontMetrics,
-                           QDesktopServices, QFontDatabase, QPainterPath, QLinearGradient, QRadialGradient)
+                           QDesktopServices, QFontDatabase, QPainterPath, QLinearGradient, QRadialGradient,
+                           QTextLayout, QTextOption)
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
                                QFileIconProvider, QScrollArea, QFrame, QAbstractButton)
@@ -58,12 +59,43 @@ class Bubble(QWidget):
         self.text = ""; self.shown = ""; self.badge = ""; self.step = ""
         self.font_body = QFont(QApplication.font()); self.font_body.setPixelSize(13)
         self.font_head = QFont(QApplication.font()); self.font_head.setPixelSize(11); self.font_head.setWeight(QFont.Weight.DemiBold)
+        self.wrap = QTextOption()
+        self.wrap.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.fitted_size = None
+
+    def body_layout(self, text, width):
+        # QTextLayout handles soft wrapping; line separators preserve explicit breaks.
+        layout = QTextLayout(text.replace("\r\n", "\n").replace("\n", "\u2028"), self.font_body)
+        layout.setTextOption(self.wrap)
+        layout.beginLayout()
+        y = 0.0
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(max(1, width))
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+        layout.endLayout()
+        return layout
+
     def layout_for(self, text):
-        fm = QFontMetrics(self.font_body)
-        r = fm.boundingRect(QRect(0, 0, self.W - 28, 2000), Qt.TextFlag.TextWordWrap, text)
-        w = min(self.W, max(150, r.width() + 28 + 2)) if "\n" not in text and r.height() <= fm.lineSpacing() + 2 else self.W
-        r = fm.boundingRect(QRect(0, 0, w - 28, 2000), Qt.TextFlag.TextWordWrap, text)
-        self.resize(w + SHADOW * 2, min(420, r.height() + 46) + SHADOW * 2)
+        self.text = text
+        self.fitted_size = None
+        self.fit_to()
+
+    def fit_to(self, area=None):
+        max_width = min(self.W, area.width() - 2 * SHADOW) if area else self.W
+        max_height = min(420, area.height() - 2 * SHADOW) if area else 420
+        if self.fitted_size == (max_width, max_height):
+            return
+        self.fitted_size = (max_width, max_height)
+
+        head = QFontMetrics(self.font_head)
+        header_width = 48 + head.horizontalAdvance("Nebula")
+        header_width += sum(head.horizontalAdvance(txt) + 20 for txt in (self.step, self.badge) if txt)
+        text_width = self.W if "\n" in self.text else QFontMetrics(self.font_body).horizontalAdvance(self.text) + 30
+        width = max(1, min(max_width, max(150, header_width, text_width)))
+        height = math.ceil(self.body_layout(self.text, width - 28).boundingRect().height()) + 46
+        self.resize(width + 2 * SHADOW, max(1, min(height, max_height)) + 2 * SHADOW)
+
     def paintEvent(self, e):
         p = QPainter(self); p.setRenderHint(AA)
         r = QRectF(self.rect()).adjusted(SHADOW, SHADOW - 4, -SHADOW, -SHADOW - 4)
@@ -74,15 +106,21 @@ class Bubble(QWidget):
         brand.mark(p, QRectF(r.left() + 12, r.top() + 10, 11, 11))
         p.setFont(self.font_head); p.setPen(QColor(brand.LILAC))
         p.drawText(QRectF(r.left() + 28, r.top() + 7, 120, 17), Qt.AlignmentFlag.AlignVCenter, "Nebula")
+        fm = QFontMetrics(self.font_head)
+        left = r.left() + 36 + fm.horizontalAdvance("Nebula")
         right = r.right() - 12
         for txt, col in ((self.step, MUTED), (self.badge, brand.CYAN)):
+            if not txt or right - left <= 14: continue
+            txt = fm.elidedText(txt, Qt.TextElideMode.ElideRight, int(right - left - 14))
             if not txt: continue
-            fm = QFontMetrics(self.font_head); w = fm.horizontalAdvance(txt) + 14
+            w = fm.horizontalAdvance(txt) + 14
             box = QRectF(right - w, r.top() + 8, w, 16)
             p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255, 255, 255, 18)); p.drawRoundedRect(box, 8, 8)
             p.setPen(QColor(col)); p.drawText(box, Qt.AlignmentFlag.AlignCenter, txt); right -= w + 6
-        p.setFont(self.font_body); p.setPen(QColor(TEXT))
-        p.drawText(r.adjusted(14, 30, -14, -10), Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop, self.shown)
+        body = r.adjusted(14, 30, -14, -10)
+        p.setPen(QColor(TEXT))
+        p.setClipRect(body)
+        self.body_layout(self.shown, body.width()).draw(p, body.topLeft())
         p.end()
 
 
@@ -111,11 +149,21 @@ class Cursor(QWidget):
         self.reload()
 
     # ---------------------------------------------------------- basics ---
-    def reload(self):
-        self.frame_timer.stop(); self.frames = read_skin(self.cfg["cursor_path"], self.cfg["size"]); self.index = len(self.frames) - 1
-        self.length = max(12, round(self.cfg["size"] * .66)); self.pointer = None
-        self.fill, self.outline, self.accents = brand.cursor_colors(self.cfg)
-        self.next_frame() if self.frames else self.update()
+    def reload(self, frames=None):
+        self.frame_timer.stop()
+        if frames is None:
+            try:
+                frames = read_skin(self.cfg["cursor_path"], self.cfg["size"])
+            except Exception:
+                # A saved image may have been moved or become unreadable.
+                frames = []
+        self.frames = frames
+        self.index = 0
+        self.length = max(12, round(self.cfg["size"] * .66))
+        self.pointer = None
+        _, _, self.accents = brand.cursor_colors(self.cfg)
+        self.schedule_frame()
+        self.update()
     def now(self): return self.clock.elapsed() / 1000.0
     def tip(self): return self.tipf.toPoint()
     def place(self, point):
@@ -124,20 +172,41 @@ class Cursor(QWidget):
     def render(self):
         dpr = self.devicePixelRatioF() or 1.0
         if self.pointer is None or dpr != self.dpr:
-            self.dpr = dpr; self.pointer = brand.render_pointer(self.length, dpr, glow=self.cfg.get("cursor_style", "nebula") in ("nebula", "custom"),
-                                                                fill=self.fill, outline=self.outline)
+            self.dpr = dpr
+            self.pointer = brand.render_cursor(self.cfg["size"], dpr, self.cfg)
+
+    def schedule_frame(self):
+        if self.isVisible() and len(self.frames) > 1 and not self.cfg.get("reduce_motion"):
+            self.frame_timer.start(self.frames[self.index][1])
+
     def next_frame(self):
-        if not self.frames: return
-        self.index = (self.index + 1) % len(self.frames); self.update()
-        if len(self.frames) > 1: self.frame_timer.start(self.frames[self.index][1])
+        if len(self.frames) > 1 and self.isVisible() and not self.cfg.get("reduce_motion"):
+            self.index = (self.index + 1) % len(self.frames)
+            self.update()
+            self.schedule_frame()
+
     def set_state(self, state):
         self.state = state; self.tag = state in ("thinking", "acting"); self.wake(); self.update()
     def wake(self):
-        if self.isVisible() and not self.anim.isActive(): self.last = self.now(); self.anim.start()
-    def showEvent(self, e): super().showEvent(e); self.wake()
-    def hideEvent(self, e): super().hideEvent(e); self.anim.stop()
+        if self.isVisible() and not self.anim.isActive() and not self.cfg.get("reduce_motion"):
+            self.last = self.now()
+            self.anim.start()
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule_frame()
+        self.wake()
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.anim.stop()
+        self.frame_timer.stop()
 
     # ------------------------------------------------------ animations ---
+    def reset_motion(self):
+        self.anim.stop()
+        self.flight = self.grow = self.ripple = self.land = None
+        self.trail.clear(); self.sparks.clear()
+        self.tilt = self.spin = 0.0; self.stretch = 1.0
+
     def burst(self, at, n=14, speed=260, colors=(brand.LILAC, brand.CYAN, brand.PINK, "#ffffff")):
         for i in range(n):
             a = random.uniform(0, math.tau); v = random.uniform(.35, 1) * speed
@@ -146,12 +215,25 @@ class Cursor(QWidget):
         self.wake()
     def pulse(self):
         """Click feedback: ripple + sparkle burst + press squash."""
+        if self.cfg.get("reduce_motion"):
+            return
         self.ripple = 0.0; self.land = (self.now(), .22); self.burst(self.tipf, 10, 180); self.wake()
     def spawn(self, at, then=None):
         """Pop out of the search bar with an overshoot."""
-        self.flight = None; self.trail.clear(); self.spin = -160.0; self.scale = 0.0; self.home = False
+        reduced = self.cfg.get("reduce_motion")
+        if reduced:
+            self.reset_motion()
+        else:
+            self.flight = None; self.trail.clear()
+        self.home = False
+        self.spin = 0.0 if reduced else -160.0
+        self.scale = 1.0 if reduced else 0.0
         self.place(at); self.setWindowOpacity(1.0); self.show(); self.raise_()
         if windows.WIN: windows.keep_above(int(self.winId()))
+        if reduced:
+            self.update()
+            if then: then()
+            return
         self.burst(QPointF(at), 18, 300)
         self.grow = (self.now(), .46, 0.0, 1.0, ease_out_back, -160.0, 0.0, then); self.wake()
     def go(self, point, callback, home=False):
@@ -160,6 +242,11 @@ class Cursor(QWidget):
             if callback: callback()
             return
         target = point if callable(point) else (lambda p=QPointF(*point) if not isinstance(point, (QPoint, QPointF)) else QPointF(point): p)
+        if self.cfg.get("reduce_motion"):
+            self.flight = None
+            self.place(target())
+            if callback: callback()
+            return
         start = QPointF(self.tipf); end = QPointF(target())
         d = math.hypot(end.x() - start.x(), end.y() - start.y())
         dur = duration(d, self.cfg["speed"]) / 1000.0 * (1.0 if not home else .9)
@@ -171,12 +258,33 @@ class Cursor(QWidget):
         self.fade.stop(); self.typing.stop(); self.hold.stop(); self.bubble.hide(); self.after = None
         self.set_state("idle")
         def arrived():
-            self.home = True; self.burst(self.tipf, 12, 200); self.scale = 0.0
-            QTimer.singleShot(420, lambda: self.home and self.hide())
+            self.home = True; self.scale = 0.0
+            if self.cfg.get("reduce_motion"):
+                self.hide()
+            else:
+                self.burst(self.tipf, 12, 200)
+                QTimer.singleShot(420, lambda: self.home and self.hide())
             if then: then()
         if not self.isVisible(): self.home = True; then and then(); return
         self.go(target, arrived, home=True)
     def tick(self):
+        if self.cfg.get("reduce_motion"):
+            # Settings can change while a toast is moving or fading. Finish
+            # that transition without losing its completion callback.
+            flight, grow = self.flight, self.grow
+            self.reset_motion()
+            self.scale = 0.0 if self.home else 1.0
+            if self.home: self.hide()
+            self.update()
+            if flight:
+                self.place(flight["target"]())
+                if flight["then"]: flight["then"]()
+            if grow and grow[-1]: grow[-1]()
+            if self.fade.state() == QPropertyAnimation.State.Running:
+                self.fade.stop()
+                self.bubble.setWindowOpacity(1.0)
+                self.faded()
+            return
         now = self.now(); dt = min(.05, max(.001, now - self.last)); self.last = now
         self.phase = (self.phase + dt) % 1000
         moving = False
@@ -222,7 +330,7 @@ class Cursor(QWidget):
     # ---------------------------------------------------------- paint ---
     def paintEvent(self, e):
         p = QPainter(self); p.setRenderHint(AA); o = QPointF(self.pos())
-        now = self.now()
+        now = self.now(); reduced = self.cfg.get("reduce_motion")
         # comet trail
         if len(self.trail) > 1:
             for (x0, y0, t0), (x1, y1, t1) in zip(self.trail, self.trail[1:]):
@@ -246,7 +354,7 @@ class Cursor(QWidget):
             p.setPen(QPen(QColor(255, 255, 255, int(160 * (1 - t))), 1.2)); p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(h, rad * .55, rad * .55)
         if self.scale > .01:
-            bob = 0.0 if self.flight or self.state == "acting" else math.sin(now * 2.6) * 2.2
+            bob = 0.0 if reduced or self.flight or self.state == "acting" else math.sin(now * 2.6) * 2.2
             sq = 0.0
             if self.land:
                 k = (now - self.land[0]) / self.land[1]
@@ -259,7 +367,7 @@ class Cursor(QWidget):
                 self.render(); pm, off = self.pointer
                 p.drawPixmap(QPointF(-off.x(), -off.y()), pm)
             p.restore()
-        if self.state == "thinking" and self.scale > .5:
+        if self.state == "thinking" and self.scale > .5 and not reduced:
             c = h + QPointF(self.length * .42, self.length * .42); r = self.length * .7
             for i in range(3):
                 a = self.phase * 5.2 + i * 2.094
@@ -277,11 +385,22 @@ class Cursor(QWidget):
 
     # ---------------------------------------------------------- speech ---
     def place_bubble(self):
-        t = self.tip(); s = QGuiApplication.screenAt(t) or QGuiApplication.primaryScreen(); g = s.availableGeometry()
-        b = self.bubble; x = t.x() + self.length - SHADOW + 4; y = t.y() + self.length + 6 - SHADOW
-        if x + b.width() - SHADOW > g.right(): x = t.x() - b.width() + SHADOW - 6
-        if y + b.height() - SHADOW > g.bottom(): y = t.y() - b.height() + SHADOW - 6
-        b.move(max(g.left() - SHADOW, x), max(g.top() - SHADOW, y))
+        tip = self.tip()
+        screen = QGuiApplication.screenAt(tip) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        bubble = self.bubble
+        bubble.fit_to(area.size())
+        max_x = area.x() + area.width() - bubble.width()
+        max_y = area.y() + area.height() - bubble.height()
+        x = tip.x() + self.length + 4 - SHADOW
+        y = tip.y() + self.length + 6 - SHADOW
+        if x > max_x:
+            x = tip.x() - bubble.width() + SHADOW - 6
+        if y > max_y:
+            y = tip.y() - bubble.height() + SHADOW - 6
+        bubble.move(max(area.left(), min(x, max_x)), max(area.top(), min(y, max_y)))
     def moveEvent(self, event):
         super().moveEvent(event)
         if self.bubble.isVisible(): self.place_bubble()
@@ -290,22 +409,33 @@ class Cursor(QWidget):
         self.after = after; self.out = False; self.full = text; self.count = 0; self.persistent = persistent; self.hold_ms = hold
         b = self.bubble; b.badge = badge; b.step = step; b.layout_for(text); b.shown = ""
         self.place_bubble()
-        if not b.isVisible(): b.setWindowOpacity(0.0); b.show(); self.fade.setStartValue(0.0); self.fade.setEndValue(1.0); self.fade.start()
-        else: b.setWindowOpacity(1.0)
-        b.update(); self.update(); self.wake(); self.typing.start()
+        if self.cfg.get("reduce_motion"):
+            self.type_next()
+            b.setWindowOpacity(1.0)
+            b.show()
+        else:
+            if not b.isVisible():
+                b.setWindowOpacity(0.0); b.show(); self.fade.setStartValue(0.0); self.fade.setEndValue(1.0); self.fade.start()
+            else: b.setWindowOpacity(1.0)
+            self.typing.start()
+        b.update(); self.update(); self.wake()
         if self.say and not persistent: self.say(text)
     def hold_done(self):
         """Keep the bubble up until Nebula has finished saying it."""
         if self.saying and self.saying(): self.hold.start(120)
         else: self.dismiss()
     def type_next(self):
-        self.count = min(len(self.full), self.count + max(1, math.ceil(len(self.full) / 90)))
+        total = len(self.full)
+        self.count = total if self.cfg.get("reduce_motion") else min(total, self.count + max(1, math.ceil(total / 90)))
         self.bubble.shown = self.full[:self.count]; self.bubble.update()
         if self.count >= len(self.full):
             self.typing.stop()
             if not self.persistent: self.hold.start(self.hold_ms)
     def dismiss(self):
         self.typing.stop(); self.hold.stop(); self.fade.stop(); self.out = True
+        if self.cfg.get("reduce_motion"):
+            self.faded()
+            return
         self.fade.setStartValue(self.bubble.windowOpacity()); self.fade.setEndValue(0.0); self.fade.start()
     def faded(self):
         if self.out:
@@ -893,10 +1023,15 @@ class Preferences(GlassDialog):
         s.addWidget(setting_row("Speaking speed", "−5 slowest, 0 normal, 5 fastest.", [self.tts_rate, test]))
         s = section("Cursor")
         self.cur_style = QComboBox(); self.cur_style.setFixedWidth(150)
+        self.cur_style.setAccessibleName("Cursor style")
         for code, name in (("nebula", "Nebula"), ("white", "Classic white"), ("black", "Classic black"), ("custom", "Custom colors")): self.cur_style.addItem(name, code)
         self.cur_style.setCurrentIndex(max(0, self.cur_style.findData(c.get("cursor_style", "nebula"))))
-        self.cur_preview = QLabel(); self.cur_preview.setFixedSize(44, 44); self.cur_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s.addWidget(setting_row("Style", "The arrow Nebula points with. Custom colors also tint its trail.", [self.cur_preview, self.cur_style]))
+        self.cur_preview = QLabel()
+        self.cur_preview.setFixedSize(108, 108)
+        self.cur_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cur_preview.setAccessibleName("Cursor preview")
+        self.cur_preview.setStyleSheet("background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;")
+        s.addWidget(setting_row("Style", "Custom colors also tint the flight trail.", [self.cur_preview, self.cur_style]))
         self.colors = {"cursor_fill": c.get("cursor_fill", "#8b5cf6"), "cursor_outline": c.get("cursor_outline", "#ffffff")}
         self.fill_btn = QPushButton(); self.outline_btn = QPushButton()
         for btn, k, title in ((self.fill_btn, "cursor_fill", "Fill color"), (self.outline_btn, "cursor_outline", "Outline color")):
@@ -904,18 +1039,41 @@ class Preferences(GlassDialog):
         self.colors_box = QWidget(); cv = QVBoxLayout(self.colors_box); cv.setContentsMargins(0, 0, 0, 0); cv.setSpacing(0)
         cv.addWidget(divider()); cv.addWidget(setting_row("Colors", "Fill, then outline. Pick a dark outline for a light fill, or the other way round.", [self.fill_btn, self.outline_btn]))
         s.addWidget(self.colors_box)
-        self.cur_style.currentIndexChanged.connect(self.cursor_preview); self.cursor_preview()
         s.addWidget(divider())
-        self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("None: use the arrow above")
-        pick = QPushButton("Browse"); pick.clicked.connect(self.pick); reset = QPushButton("Reset"); reset.setObjectName("ghost"); reset.clicked.connect(self.skin.clear)
+        self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("Built-in cursor")
+        self.skin.setAccessibleName("Cursor image path")
+        pick = QPushButton("Browse"); pick.clicked.connect(self.pick); reset = QPushButton("Use built-in"); reset.setObjectName("ghost"); reset.clicked.connect(self.skin.clear)
         row = QWidget(); rl = QHBoxLayout(row); rl.setContentsMargins(0, 8, 0, 8); rl.setSpacing(6)
         lbl = QLabel("Image"); lbl.setFixedWidth(60); rl.addWidget(lbl); rl.addWidget(self.skin, 1); rl.addWidget(pick); rl.addWidget(reset); s.addWidget(row)
+        self.skin_note = QLabel("Image unavailable. The preview shows the built-in cursor.")
+        self.skin_note.setObjectName("muted")
+        self.skin_note.setWordWrap(True)
+        s.addWidget(self.skin_note)
         s.addWidget(divider())
         self.cursor_size = QSpinBox(); self.cursor_size.setRange(20, 100); self.cursor_size.setValue(c["size"]); self.cursor_size.setSuffix(" px"); self.cursor_size.setFixedWidth(90)
-        self.speed = QSpinBox(); self.speed.setRange(150, 2500); self.speed.setSingleStep(50); self.speed.setValue(c["speed"]); self.speed.setSuffix(" px/s"); self.speed.setFixedWidth(100)
-        s.addWidget(setting_row("Size and speed", "PNG, GIF, WebP, ICO, CUR and ANI supported.", [self.cursor_size, self.speed]))
+        self.cursor_size.setAccessibleName("Cursor size")
+        self.cursor_size.setKeyboardTracking(False)
+        default_size = QPushButton("Default"); default_size.setObjectName("ghost"); default_size.setAccessibleName("Restore default cursor size")
+        default_size.clicked.connect(lambda: self.cursor_size.setValue(settings.CURSOR_SIZE))
+        s.addWidget(setting_row("Size", "Measured in logical pixels, including the built-in arrow's shadow.", [self.cursor_size, default_size]))
         s.addWidget(divider())
-        self.trail = Toggle(c.get("trail", True)); s.addWidget(setting_row("Flight trail", "The comet streak and sparkles Nebula leaves while it flies.", self.trail))
+        self.speed = QSpinBox(); self.speed.setRange(150, 2500); self.speed.setSingleStep(50); self.speed.setValue(c["speed"]); self.speed.setSuffix(" px/s"); self.speed.setFixedWidth(100)
+        self.speed.setAccessibleName("Cursor flight speed")
+        s.addWidget(setting_row("Flight speed", None, self.speed))
+        self.cur_style.currentIndexChanged.connect(self.cursor_preview)
+        self.cursor_size.valueChanged.connect(self.cursor_preview)
+        self.skin.textChanged.connect(self.cursor_preview)
+        self.cursor_preview()
+        s.addWidget(divider())
+        self.trail = Toggle(c.get("trail", True)); self.trail.setAccessibleName("Flight trail")
+        s.addWidget(setting_row("Flight trail", "The comet streak and sparkles Nebula leaves while it flies.", self.trail))
+        s.addWidget(divider())
+        self.reduce_motion = Toggle(c.get("reduce_motion", False))
+        self.reduce_motion.setAccessibleName("Reduce motion")
+        s.addWidget(setting_row("Reduce motion", "Move instantly and show replies all at once.", self.reduce_motion))
+        for control in (self.speed, self.trail):
+            control.setDisabled(self.reduce_motion.isChecked())
+            self.reduce_motion.toggled.connect(control.setDisabled)
         s = section("Search bar")
         self.mode = QComboBox(); self.mode.addItems(["Adopt Windows Search", "Manual on taskbar", "Floating"]); self.mode.setFixedWidth(190)
         self.mode.setCurrentIndex(["auto", "manual", "floating"].index(c["mode"]))
@@ -1042,9 +1200,24 @@ class Preferences(GlassDialog):
         cfg = self.cursor_cfg(); self.colors_box.setVisible(cfg["cursor_style"] == "custom")
         for b, k in ((self.fill_btn, "cursor_fill"), (self.outline_btn, "cursor_outline")):
             b.setStyleSheet(f"QPushButton {{ background: {self.colors[k]}; border: 1px solid rgba(255,255,255,.35); border-radius: 8px; }}")
-        dpr = self.devicePixelRatioF() or 1.0; fill, outline, _ = brand.cursor_colors(cfg)
-        pm, _ = brand.render_pointer(22, dpr, glow=cfg["cursor_style"] in ("nebula", "custom"), fill=fill, outline=outline, pad=8)
+        size = self.cursor_size.value()
+        path = self.skin.text()
+        try:
+            frames = read_skin(path, size, first_frame_only=True)
+        except Exception:
+            frames = []
+        self.skin_note.setVisible(bool(path and not frames))
+        if frames:
+            pm = frames[0][0]
+        else:
+            pm, _ = brand.render_cursor(size, self.devicePixelRatioF() or 1.0, cfg)
         self.cur_preview.setPixmap(pm)
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange and hasattr(self, "skin_note"):
+            self.cursor_preview()
+        return handled
     def pick_color(self, key, title):
         from PySide6.QtWidgets import QColorDialog
         col = QColorDialog.getColor(QColor(self.colors[key]), self, title)
@@ -1080,9 +1253,15 @@ class Preferences(GlassDialog):
                         if p.kind.custom and not p.base and p.id != self.cur: continue
                         raise ValueError(f"{p.label}: {e}")
             c.update(providers=[p.to_dict() for p in self.profiles if not (p.kind.custom and not p.base)], provider=self.cur)
-            read_skin(self.skin.text(), self.cursor_size.value())
-            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(), **self.cursor_cfg(),
-                     size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
+            skin_path = self.skin.text()
+            try:
+                frames = read_skin(skin_path, self.cursor_size.value())
+            except Exception:
+                if skin_path != self.app.cfg["cursor_path"]:
+                    raise
+                frames = []
+            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=skin_path, trail=self.trail.isChecked(), **self.cursor_cfg(),
+                     size=self.cursor_size.value(), speed=self.speed.value(), reduce_motion=self.reduce_motion.isChecked(), width=self.bar_width.value(),
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
                      web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked(),
                      voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "",
@@ -1091,7 +1270,7 @@ class Preferences(GlassDialog):
                 if k != self.saved_keys.get(pid, settings.get_key(pid)): settings.set_key(k, pid)
             settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
-        self.app.cfg.update(c); self.app.load_provider(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
+        self.app.cfg.update(c); self.app.load_provider(); self.app.cursor.reload(frames); self.app.sync_menu(); self.app.layout(); self.app.bar.place_mic(); self.accept()
 
 
 # ============================================================ controller ===
@@ -1107,8 +1286,7 @@ class Controller(QObject):
         natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
         self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
         self.update = None; self.updating = False; self.notified_version = ""
-        try: self.cursor = Cursor(self.cfg)
-        except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
+        self.cursor = Cursor(self.cfg)
         self.cursor.home = True   # Nebula starts tucked into the search bar
         self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result); self.bar.mic.clicked.connect(self.voice)
         self.bar.reposition()

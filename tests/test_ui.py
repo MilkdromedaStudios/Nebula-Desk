@@ -1,7 +1,7 @@
 import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PySide6.QtCore import Qt, QPoint, QPointF
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 from PySide6.QtTest import QTest
 from nebula.glass import GlassDialog,install_theme,Toggle
 from nebula.ui import SearchBar,Cursor
@@ -62,6 +62,20 @@ class UITests(unittest.TestCase):
         for w in (c,c.bubble): self.assertTrue(w.windowFlags() & Qt.WindowType.WindowTransparentForInput)
         c.place((300,200)); self.assertEqual((c.tip().x(),c.tip().y()),(300,200))
         c.message("Hello"); c.clear(); c.close(); c.bubble.close()
+    def test_reduced_motion_preserves_cursor_callbacks(self):
+        cursor = Cursor(DEFAULT | {"reduce_motion": True})
+        self.addCleanup(cursor.close)
+        self.addCleanup(cursor.bubble.close)
+        finished = []
+        cursor.spawn(QPoint(200, 200), lambda: finished.append("spawned"))
+        cursor.go((300, 200), lambda: finished.append("arrived"))
+        cursor.message("Reply", persistent=True)
+        self.assertEqual(cursor.tip(), QPoint(300, 200))
+        self.assertEqual(cursor.bubble.shown, "Reply")
+        self.assertFalse(cursor.anim.isActive())
+        cursor.go_home(QPoint(200, 200), lambda: finished.append("home"))
+        self.assertEqual(finished, ["spawned", "arrived", "home"])
+        self.assertFalse(cursor.isVisible())
     def test_follows_autohide_taskbar(self):
         g=QGuiApplication.primaryScreen().geometry(); W,H=g.width(),g.height()
         mon=(0,0,W,H); shown=(0,H-48,W,H); search=(100,H-44,350,H-4)
@@ -171,6 +185,20 @@ class SettingsDialog(unittest.TestCase):
         with mock.patch("nebula.ui.warning") as w, mock.patch("nebula.settings.save") as save:
             d.apply()
         self.assertIn("https", w.call_args[0][1]); save.assert_not_called()
+    def test_cursor_preview_uses_configured_size_and_can_reset(self):
+        _, dialog = self.make({})
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.cursor_size.value(), 30)
+        self.assertAlmostEqual(dialog.cur_preview.pixmap().deviceIndependentSize().height(), 30, delta=0.5)
+        dialog.cursor_size.setValue(70)
+        self.assertAlmostEqual(dialog.cur_preview.pixmap().deviceIndependentSize().height(), 70, delta=0.5)
+        reset = next(button for button in dialog.findChildren(QPushButton)
+                     if button.accessibleName() == "Restore default cursor size")
+        reset.click()
+        self.assertEqual(dialog.cursor_size.value(), 30)
+        pixmap, _ = brand.render_cursor(30, 2.0, DEFAULT)
+        self.assertEqual(pixmap.height(), 60)
+        self.assertEqual(pixmap.deviceIndependentSize().height(), 30)
 
 
 class SpeechProvider(unittest.TestCase):

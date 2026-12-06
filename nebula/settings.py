@@ -2,18 +2,20 @@ import json, os, re, sys, subprocess
 from pathlib import Path
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NebulaDesk"
 CONFIG=ROOT/"settings.json"
-DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,cursor_style="nebula",cursor_fill="#8b5cf6",cursor_outline="#ffffff",size=28,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None,provider="groq",providers=[])
+CURSOR_SIZE=30
+DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,reduce_motion=False,cursor_style="nebula",cursor_fill="#8b5cf6",cursor_outline="#ffffff",size=CURSOR_SIZE,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None,provider="groq",providers=[])
 def load():
     try:
         d=json.loads(CONFIG.read_text(encoding="utf-8"))
         if not isinstance(d,dict): return DEFAULT.copy()
         c=DEFAULT|d
-        if "cursor_style" not in d and d.get("size")==38: c["size"]=28   # the old default: move to the new, smaller arrow
+        if "cursor_style" not in d and not d.get("cursor_path") and d.get("size")==38:
+            c["size"]=CURSOR_SIZE   # migrate the original built-in cursor default
         for k,lo,hi in (("size",20,100),("speed",150,2500),("width",150,500)):
             c[k]=max(lo,min(hi,int(c[k])))
         if c["mode"] not in ("auto","manual","floating"): c["mode"]="auto"
         if c["offset"] is not None: c["offset"]=int(c["offset"])
-        for k in ("screen","ocr","startup","actions","updates","trail","web","controls","learn","voice","voice_send"): c[k]=c[k] is True
+        for k in ("screen","ocr","startup","actions","updates","trail","reduce_motion","web","controls","learn","voice","voice_send"): c[k]=c[k] is True
         if not isinstance(c["skipped_version"],str): c["skipped_version"]=""
         if not isinstance(c["prev_searchbox"],int) or isinstance(c["prev_searchbox"],bool): c["prev_searchbox"]=None
         if not isinstance(c["cursor_path"],str): c["cursor_path"]=""

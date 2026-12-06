@@ -145,7 +145,9 @@ class CursorLook(unittest.TestCase):
             (Path(d) / "s.json").write_text(json.dumps({"size": 38, "cursor_fill": "red", "cursor_style": "zebra", "provider": "../x", "providers": "no"}))
             c = settings.load()
             self.assertEqual((c["size"], c["cursor_fill"], c["cursor_style"], c["provider"], c["providers"]), (38, "#8b5cf6", "nebula", "groq", []))
-            (Path(d) / "s.json").write_text(json.dumps({"size": 38})); self.assertEqual(settings.load()["size"], 28)   # old default → new smaller arrow
+            (Path(d) / "s.json").write_text(json.dumps({"size": 38})); self.assertEqual(settings.load()["size"], 30)   # old default → new smaller arrow
+            (Path(d) / "s.json").write_text(json.dumps({"size": 38, "cursor_path": "custom.png"}))
+            self.assertEqual(settings.load()["size"], 38)
             (Path(d) / "s.json").write_text(json.dumps({"size": 50})); self.assertEqual(settings.load()["size"], 50)
 
 

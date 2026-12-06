@@ -49,7 +49,9 @@ The Win key still opens normal Start search, and Nebula steps aside while Start 
 
 Nebula lives in the search bar. For each task, it pops out of the bar's sparkle with a burst and flies to what it wants to show you, along curved paths with a comet trail (turn it off in Settings → Cursor → Flight trail). It leans into turns, squashes as it lands, floats while it talks and ripples when it clicks. When the task is done, it spirals back into the bar and disappears, and the bar glows to show it's home.
 
-**Its look.** Nebula points with a classic desktop arrow, small and crisp at any scaling. Settings → Cursor → **Style** offers *Nebula* (violet gradient), *Classic white*, *Classic black* or *Custom colors*, where you pick the fill and outline colors and the trail follows the fill. There's a live preview next to the list. Size is in the same section (default 28 px). You can still use your own image (PNG, GIF, WebP, ICO, CUR or ANI) instead.
+**Its look.** Nebula points with a classic desktop arrow in a 30 px box, including its shadow. In Settings → Cursor, the preview reflects your size, style, colors, or the first frame of your own image. Choose *Nebula*, *Classic white*, *Classic black*, or *Custom colors*. Use **Default** to restore the 30 px size. Cursor images can be PNG, GIF, WebP, ICO, CUR or ANI.
+
+**Reduce motion.** Turn this on in Settings → Cursor for instant pointer movement and fully displayed replies. Animated cursor images hold on their first frame.
 
 If the provider's limit is reached (Groq's free plan, for example), Nebula says so and flies home to rest. The search bar then shows a countdown until the limit resets.
 
