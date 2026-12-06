@@ -7,7 +7,7 @@ import ctypes as C
 from ctypes import wintypes as W
 import json, os, re, subprocess, sys, time
 from pathlib import Path
-from .core import valid_search
+from .core import valid_search, covers
 WIN=sys.platform=="win32"
 if WIN:
     u=C.windll.user32; k=C.windll.kernel32; sh=C.windll.shell32
@@ -23,6 +23,7 @@ if WIN:
     u.RegisterHotKey.argtypes=[W.HWND,C.c_int,W.UINT,W.UINT]; u.RegisterHotKey.restype=W.BOOL
     u.UnregisterHotKey.argtypes=[W.HWND,C.c_int]
     u.SetWindowPos.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT]; u.SetWindowPos.restype=W.BOOL
+    u.GetWindowLongW.argtypes=[W.HWND,C.c_int]; u.GetWindowLongW.restype=C.c_long
     u.MonitorFromRect.argtypes=[C.POINTER(W.RECT),W.DWORD]; u.MonitorFromRect.restype=W.HANDLE
     u.GetCursorPos.argtypes=[C.POINTER(W.POINT)]; u.GetCursorPos.restype=W.BOOL
     u.SetCursorPos.argtypes=[C.c_int,C.c_int]; u.SetCursorPos.restype=W.BOOL
@@ -103,6 +104,22 @@ def _exe(hwnd):
 def shell_search_active():
     if not WIN: return False
     return _exe(u.GetForegroundWindow())[0] in ("startmenuexperiencehost.exe","searchhost.exe","searchapp.exe","searchui.exe")
+# Screenshot tools whose full-screen, topmost overlay Nebula must stay under.
+CAPTURE_APPS=("snippingtool.exe","screenclippinghost.exe","screensketch.exe","gamebar.exe","sharex.exe","greenshot.exe",
+              "lightshot.exe","snagit32.exe","snagitcapture.exe","flameshot.exe","picpick.exe")
+def capture_overlay():
+    """True while a screenshot overlay (Win+Shift+S, Print Screen, ShareX...)
+    covers the screen. The tool's editor window doesn't count: only a
+    full-screen window that is topmost or has no title bar."""
+    if not WIN: return False
+    h=u.GetForegroundWindow()
+    if not h or _exe(h)[0] not in CAPTURE_APPS: return False
+    if not (u.GetWindowLongW(h,-20)&0x8 or not u.GetWindowLongW(h,-16)&0xC00000): return False
+    r=W.RECT()
+    if not u.GetWindowRect(h,C.byref(r)): return False
+    rect=(r.left,r.top,r.right,r.bottom); return covers(rect,monitor_for(rect))
+def foreground_raw():
+    return int(u.GetForegroundWindow() or 0) if WIN else 0
 def foreground():
     """Foreground HWND if it belongs to another process, else None."""
     if not WIN: return None

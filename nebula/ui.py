@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushBu
 from . import settings, windows, brand, updater, __version__
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
-                   POINTER_ACTIONS, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
+                   POINTER_ACTIONS, pill_height, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
 from .agent import Agent, RateLimited
 from .skins import read_skin
 from .glass import (STYLE, GlassDialog, draw_panel, draw_shadow, question, warning, Toggle, card, setting_row,
@@ -446,12 +446,12 @@ class SearchBar(QWidget):
         self.glow = 0.0; self.glow_timer = QTimer(self); self.glow_timer.setInterval(16); self.glow_timer.timeout.connect(self.glow_step)
         self.cool_until = 0.0; self.cool_timer = QTimer(self); self.cool_timer.setInterval(1000); self.cool_timer.timeout.connect(self.cool_step)
         self.is_busy = False
-        self.apply_theme(); self.resize(cfg["width"], 36)
+        self.apply_theme(); self.resize(cfg["width"], 32)
 
     # ---------------------------------------------------------- look ---
     def apply_theme(self):
         fg, ph = ("#ffffff", "#c5c5cf") if self.dark else ("#1b1b1f", "#5f5f6b")
-        self.entry.setStyleSheet(f"QLineEdit {{background:transparent;border:none;color:{fg};font-size:13px;padding:0;"
+        self.entry.setStyleSheet(f"QLineEdit {{background:transparent;border:none;color:{fg};font-size:12px;padding:0;"
                                  f"selection-background-color:{ACCENT};}} QLineEdit:focus{{border:none;background:transparent;}}")
         pal = self.entry.palette(); pal.setColor(pal.ColorRole.PlaceholderText, QColor(ph)); self.entry.setPalette(pal)
         self.update()
@@ -470,10 +470,8 @@ class SearchBar(QWidget):
             s = min(r.width(), r.height()) * .42
             self.paint_glow(p, r.center(), s)
             brand.mark(p, QRectF(r.center().x() - s / 2, r.center().y() - s / 2, s, s)); p.end(); return
-        rad = r.height() / 2 if self.win11 else 2
-        if not self.anchored:
-            rad = r.height() / 2
-        body = r.adjusted(.5, .5, -.5, -.5)
+        body = self.pill().adjusted(.5, .5, -.5, -.5)
+        rad = body.height() / 2 if (self.win11 or not self.anchored) else 2
         if self.dark:
             fill = QColor(52, 52, 58) if (self.hover or focus) else QColor(43, 43, 48)
             edge = QColor(255, 255, 255, 26); top = QColor(255, 255, 255, 16)
@@ -485,17 +483,22 @@ class SearchBar(QWidget):
         if focus:
             clip = QPainterPath(); clip.addRoundedRect(body, rad, rad); p.setClipPath(clip)
             g = QLinearGradient(r.topLeft(), r.topRight()); g.setColorAt(0, QColor(brand.VIOLET)); g.setColorAt(1, QColor(brand.CYAN))
-            p.fillRect(QRectF(r.left(), r.bottom() - 2, r.width(), 2), g); p.setClipping(False)
-        s = min(15.0, r.height() * .46)
+            p.fillRect(QRectF(body.left(), body.bottom() - 2, body.width(), 2), g); p.setClipping(False)
+        s = min(14.0, body.height() * .46)
         self.paint_glow(p, QPointF(14 + s / 2, r.center().y()), s)
         brand.mark(p, QRectF(14, r.center().y() - s / 2, s, s))
         if self.chip:
             f = QFont(QApplication.font()); f.setPixelSize(11); f.setWeight(QFont.Weight.DemiBold); p.setFont(f)
             w = QFontMetrics(f).horizontalAdvance(self.chip) + 14
-            box = QRectF(r.right() - w - 8, r.center().y() - 9, w, 18)
-            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(139, 92, 246, 60 if self.dark else 40)); p.drawRoundedRect(box, 9, 9)
+            box = QRectF(r.right() - w - 8, r.center().y() - 8, w, 16)
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(139, 92, 246, 60 if self.dark else 40)); p.drawRoundedRect(box, 8, 8)
             p.setPen(QColor(brand.LILAC if self.dark else "#5b21b6")); p.drawText(box, Qt.AlignmentFlag.AlignCenter, self.chip)
         p.end()
+    def pill(self):
+        """The visible pill: slim and centred in the taskbar slot. The window
+        itself still covers the whole native Search button to catch clicks."""
+        r = QRectF(self.rect()); h = pill_height(round(r.height())) if self.anchored else r.height()
+        return QRectF(r.left() + (2 if self.anchored else 0), r.center().y() - h / 2, r.width() - (4 if self.anchored else 0), h)
     # ------------------------------------------------- Nebula's home ---
     def mark_local(self):
         r = self.rect()
@@ -686,7 +689,7 @@ class SearchBar(QWidget):
             # auto-hidden taskbar: manual bars hide with it, floating ones drop down
             if mode == "manual" and not self.pinned(): self.hide(); self.popup.hide(); return
             bar = None
-        w = min(self.cfg["width"], avail.width()); h = 36
+        w = min(self.cfg["width"], avail.width()); h = 32
         x = g.x() + (self.cfg["offset"] if self.cfg["offset"] is not None else (g.width() - w) // 2)
         x = max(g.left(), min(x, g.right() - w + 1))
         y = avail.bottom() - h - 8
@@ -807,7 +810,7 @@ class Controller(QObject):
         super().__init__(); self.qt = qt; self.cfg = settings.load(); self.key = settings.get_key(); self.agent = Agent(); self.bridge = Bridge()
         self.busy = False; self.hidden = False; self.capturing = False; self.discover_busy = False; self.dialog = None; self.reply_dialog = None
         self.steps = []; self.total = 0; self.history = []; self.last_reply = ""; self.last_code = ""; self.capture_rect = None; self.capture_dpr = 1.0
-        self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False
+        self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
         self.update = None; self.updating = False; self.notified_version = ""
         try: self.cursor = Cursor(self.cfg)
         except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
@@ -852,18 +855,27 @@ class Controller(QObject):
     def frame(self):
         """16 ms: follow taskbar slides; Esc stops actions."""
         if self.acting and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
+        fg = windows.foreground_raw()
+        if fg != self.last_fg: self.last_fg = fg; self.check_shell()   # react to Start or a snip within a frame
         if self.hidden or self.capturing or self.shell_open: return
         self.bar.track()
+    def check_shell(self):
+        """Step aside for Start/Search and for screenshot overlays: hide the bar
+        and stop re-raising Nebula's windows, so the dimmed snip overlay sits on
+        top and the frozen image underneath is what gets captured."""
+        self.snipping = windows.capture_overlay()
+        self.shell_open = self.snipping or windows.shell_search_active()
+        if self.shell_open: self.bar.hide(); self.bar.popup.hide(); self.bar.state = None
+        return self.shell_open
     def layout(self):
         fg = windows.foreground()
         if fg: self.prev_fg = fg; self.bar.return_to = fg
         if self.hidden or self.capturing: return
         self.ticks += 1
         if self.ticks % 8 == 0: self.bar.set_theme(windows.system_dark())
+        # Never compete with Start/Search or a screenshot overlay.
+        if self.check_shell(): return
         if self.cursor.isVisible() and windows.WIN: windows.keep_above(int(self.cursor.winId()))
-        # Never compete with Start/Search when the user presses Windows.
-        self.shell_open = windows.shell_search_active()
-        if self.shell_open: self.bar.hide(); self.bar.popup.hide(); self.bar.state = None; return
         self.bar.reposition()
         text = ("Search: adopted Windows Search" if self.bar.anchored else "Search: " + {"manual": "manual", "floating": "floating", "auto": "floating (Search not found)"}[self.cfg["mode"]])
         if self.bar.hidden_by_taskbar: text += " · taskbar hidden"
