@@ -55,11 +55,17 @@ def overlay(w):
 # ================================================================ cursor ===
 
 class Bubble(QWidget):
-    """Speech card that follows Nebula's pointer."""
+    """Clickable speech card; the pet cursor itself remains click-through."""
     W = 300
     def __init__(self):
-        super().__init__(None, PASSIVE); overlay(self)
+        super().__init__(None, TOOL | F.WindowDoesNotAcceptFocus); overlay(self)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to copy message")
+        self.setAccessibleName("Nebula message — click to copy")
         self.text = ""; self.shown = ""; self.badge = ""; self.step = ""
+        self.copied = False; self.copy_pressed = False
+        self.copy_timer = QTimer(self); self.copy_timer.setSingleShot(True); self.copy_timer.timeout.connect(self.reset_copy)
         self.font_body = QFont(QApplication.font()); self.font_body.setPixelSize(13)
         self.font_head = QFont(QApplication.font()); self.font_head.setPixelSize(11); self.font_head.setWeight(QFont.Weight.DemiBold)
         self.wrap = QTextOption()
@@ -80,9 +86,31 @@ class Bubble(QWidget):
         return layout
 
     def layout_for(self, text):
-        self.text = text
+        self.text = text; self.copy_pressed = False; self.reset_copy()
         self.fitted_size = None
         self.fit_to()
+
+    def reset_copy(self):
+        self.copy_timer.stop(); self.copied = False; self.update()
+
+    def panel_rect(self):
+        return QRectF(self.rect()).adjusted(SHADOW, SHADOW - 4, -SHADOW, -SHADOW - 4)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.panel_rect().contains(event.position()):
+            self.copy_pressed = True; event.accept()
+        else: super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pressed = self.copy_pressed; self.copy_pressed = False
+        if pressed and event.button() == Qt.MouseButton.LeftButton and self.panel_rect().contains(event.position()) and self.text:
+            # Use the full message, not the partially animated visible text.
+            QApplication.clipboard().setText(self.text)
+            self.copied = True; self.copy_timer.start(1400); self.update(); event.accept()
+        else: super().mouseReleaseEvent(event)
+
+    def hideEvent(self, event):
+        self.copy_pressed = False; self.reset_copy(); super().hideEvent(event)
 
     def fit_to(self, area=None):
         max_width = min(self.W, area.width() - 2 * SHADOW) if area else self.W
@@ -92,7 +120,7 @@ class Bubble(QWidget):
         self.fitted_size = (max_width, max_height)
 
         head = QFontMetrics(self.font_head)
-        header_width = 48 + head.horizontalAdvance("Nebula")
+        header_width = 58 + head.horizontalAdvance("Nebula") + head.horizontalAdvance("Copied")
         header_width += sum(head.horizontalAdvance(txt) + 20 for txt in (self.step, self.badge) if txt)
         text_width = self.W if "\n" in self.text else QFontMetrics(self.font_body).horizontalAdvance(self.text) + 30
         width = max(1, min(max_width, max(150, header_width, text_width)))
@@ -101,7 +129,7 @@ class Bubble(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self); p.setRenderHint(AA)
-        r = QRectF(self.rect()).adjusted(SHADOW, SHADOW - 4, -SHADOW, -SHADOW - 4)
+        r = self.panel_rect()
         draw_panel(p, r, 12)
         # accent edge
         g = QLinearGradient(r.topLeft(), r.topRight()); g.setColorAt(0, QColor(brand.VIOLET)); g.setColorAt(1, QColor(brand.CYAN))
@@ -112,6 +140,18 @@ class Bubble(QWidget):
         fm = QFontMetrics(self.font_head)
         left = r.left() + 36 + fm.horizontalAdvance("Nebula")
         right = r.right() - 12
+        # Reserve room for a compact copy affordance and inline confirmation.
+        copy_label = "Copied" if self.copied else ""
+        if copy_label:
+            w = fm.horizontalAdvance(copy_label) + 8
+            p.setPen(QColor("#86efac"))
+            p.drawText(QRectF(right-w,r.top()+7,w,17),Qt.AlignmentFlag.AlignCenter,copy_label)
+            right -= w+5
+        else:
+            p.setPen(QPen(QColor(MUTED),1.1)); p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(right-10,r.top()+10,8,9),1.5,1.5)
+            p.drawRoundedRect(QRectF(right-7,r.top()+13,8,9),1.5,1.5)
+            right -= 18
         for txt, col in ((self.step, MUTED), (self.badge, brand.CYAN)):
             if not txt or right - left <= 14: continue
             txt = fm.elidedText(txt, Qt.TextElideMode.ElideRight, int(right - left - 14))

@@ -3,7 +3,7 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.11.2 · Windows 10/11 x64
+Milkdromeda Studios · v0.11.3 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screen when you allow it, and can click and type for you, but only when you ask.
 
@@ -127,7 +127,7 @@ Nebula uses Groq by default, because its free plan is enough for everyday use. Y
 
 ## Tray-only behavior
 
-There's no main window, console or taskbar button. The cursor, its speech card and the search bar are click-through or tool overlays. Settings open only when you choose them. On first launch, a tray notification asks for your API key. Turn on Launch with Windows in Settings if you want it to start with Windows.
+There's no main window, console or taskbar button. The cursor is click-through; the speech card and search bar are tool overlays. Left-click a speech card to copy its full message to the clipboard without taking keyboard focus. A brief Copied confirmation appears. Settings open only when you choose them. On first launch, a tray notification asks for your API key. Turn on Launch with Windows in Settings if you want it to start with Windows.
 
 ## Capabilities
 

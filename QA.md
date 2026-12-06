@@ -115,3 +115,8 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Hi/hello/thanks with screen vision, controls and web enabled: no provider request, screenshot, OCR, app metadata or tool calls. General math question stays text-only; latest-version question can use web. Explicit screen request captures only after routing. Malformed route fails closed.
 - Simulate 429 on a model request, tool call and answer after a tool: countdown, automatic continuation, no repeated completed tool. Press Esc while waiting: no later result or action from the cancelled request. Test retry exhaustion, provider reset and app change during a delayed action plan.
 - Verify slim, pointed pet silhouette at 20/30/100 px. Search icon cycles sleeping (moon), awake (green), thinking (violet), listening (cyan), waiting (amber). Temporary face returns to sparkle without losing status. Native Win search still works.
+
+## v0.11.3 copy message
+
+- Click a floating speech card during typing: clipboard contains the entire message, including line breaks, not only the currently visible characters. Copied confirmation appears; clicking does not skip the next step, extend speech, or steal keyboard focus.
+- Right-click does not copy. The pet cursor itself is still click-through. Test with Notepad in focus, and verify a reply can be pasted there. Verify normal speech timing and Reduce Motion.

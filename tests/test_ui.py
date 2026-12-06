@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, QPoint, QPointF
 from PySide6.QtWidgets import QApplication, QPushButton
 from PySide6.QtTest import QTest
 from nebula.glass import GlassDialog,install_theme,Toggle
-from nebula.ui import SearchBar,Cursor
+from nebula.ui import SearchBar,Cursor,Bubble
 from nebula.settings import DEFAULT
 from nebula import brand
 from unittest import mock
@@ -57,9 +57,30 @@ class UITests(unittest.TestCase):
     def test_busy_locks_input(self):
         b=self.bar(); asked=[]; b.sent.connect(asked.append); b.busy(True)
         b.entry.setText("hello?"); b.submit(); self.assertEqual(asked,[]); b.busy(False); b.close()
+    def test_click_message_copies_full_text(self):
+        b=Bubble(); self.addCleanup(b.close)
+        b.layout_for("Full message\nSecond line"); b.shown="Full"; b.show()
+        self.app.clipboard().setText("old")
+        QTest.mouseClick(b,Qt.MouseButton.LeftButton,pos=b.rect().center())
+        self.assertEqual(self.app.clipboard().text(),"Full message\nSecond line")
+        self.assertTrue(b.copied)
+        b.layout_for("Next message"); self.assertFalse(b.copied)
+        QTest.mouseClick(b,Qt.MouseButton.RightButton,pos=b.rect().center())
+        self.assertEqual(self.app.clipboard().text(),"Full message\nSecond line")
+
+    def test_click_message_does_not_skip_reply(self):
+        c=Cursor(DEFAULT|{"reduce_motion":True}); self.addCleanup(c.close); self.addCleanup(c.bubble.close)
+        done=[]; c.message("Copy me",lambda:done.append(True),hold=3000)
+        QTest.mouseClick(c.bubble,Qt.MouseButton.LeftButton,pos=c.bubble.rect().center())
+        self.assertEqual(self.app.clipboard().text(),"Copy me")
+        self.assertEqual(done,[]); self.assertTrue(c.hold.isActive())
+        c.clear()
+
     def test_cursor_is_click_through(self):
         c=Cursor(DEFAULT.copy())
-        for w in (c,c.bubble): self.assertTrue(w.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        self.assertTrue(c.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        self.assertFalse(c.bubble.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        self.assertTrue(c.bubble.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
         c.place((300,200)); self.assertEqual((c.tip().x(),c.tip().y()),(300,200))
         c.message("Hello"); c.clear(); c.close(); c.bubble.close()
     def test_reduced_motion_preserves_cursor_callbacks(self):
