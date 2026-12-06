@@ -740,7 +740,7 @@ class Preferences(GlassDialog):
         s.addWidget(setting_row("Groq API key", saved + '<a style="color:#c4b5fd;text-decoration:none" href="https://console.groq.com/keys">Get a free key ↗</a>', self.key))
         s.itemAt(s.count() - 1).widget().findChildren(QLabel)[1].setOpenExternalLinks(True)
         s.addWidget(divider())
-        self.vision_toggle = Toggle(c["screen"]); s.addWidget(setting_row("Screen vision", "Send a screenshot with each prompt so Nebula can point at things.", self.vision_toggle))
+        self.vision_toggle = Toggle(c["screen"]); s.addWidget(setting_row("Screen vision", "Lets Nebula see your screen to point at things. A small model checks each request first, so it only looks when needed.", self.vision_toggle))
         s.addWidget(divider())
         self.ocr = Toggle(c["ocr"]); s.addWidget(setting_row("Local text detection", "On-device OCR for more precise pointing.", self.ocr))
         s.addWidget(divider())
@@ -1023,7 +1023,7 @@ class Controller(QObject):
         self.capturing = False; self.layout(); self.request(prompt, raw)
     def request(self, prompt, raw):
         self.pending = prompt
-        self.status = "Looking at your screen…" if raw else "Thinking…"; self.hovering = False
+        self.status = "Thinking…"; self.hovering = False
         def thinking():
             if not self.busy or self.steps: return
             self.hovering = True; self.cursor.set_state("thinking")
@@ -1034,7 +1034,11 @@ class Controller(QObject):
         def work():
             try:
                 box = Toolbox(key, fg, web=c["web"], controls=c["controls"], learn=c["learn"], progress=progress)
-                plan, model, note = self.agent.ask(key, prompt, raw, hist, ocr, allow, box); self.box = box; self.bridge.result.emit(plan, model, note)
+                img = raw
+                if img is not None and not self.agent.needs_screen(key, prompt, hist):
+                    img = None; progress("Thinking…")   # the screenshot never leaves this PC and is dropped
+                elif img is not None: progress("Looking at your screen…")
+                plan, model, note = self.agent.ask(key, prompt, img, hist, ocr, allow, box); self.box = box; self.bridge.result.emit(plan, model, note)
             except RateLimited as e: self.bridge.limited.emit(e.wait)
             except Exception as e: self.bridge.failed.emit(str(e)[:400])
         threading.Thread(target=work, daemon=True).start()

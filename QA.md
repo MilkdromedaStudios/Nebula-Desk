@@ -44,3 +44,11 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Learning: after that task, Settings → Tools → Learned skills shows 1 saved. Ask again, and Nebula answers without searching, because the note is in context. A task that ends with an action error saves nothing. Forget all clears the count.
 - Safety: ask Nebula to read `http://192.168.1.1` or `http://localhost`, and it refuses. A web page that says "click Delete" doesn't make Nebula act when you only asked a question.
 - Settings: at 125% and 150% scaling on a 1080p screen, the window fits and scrolls, with Save visible.
+
+## v0.6.1 checks
+
+- With Screen vision on, ask "What is the best coding agent by benchmark?". The bubble says "Thinking…", not "Looking at your screen…", and the tray tooltip shows a text model (gpt-oss), not the vision model.
+- Ask "what's this error?" with an error dialog open. Nebula looks at the screen and points at the dialog.
+- Ask "where's the Save button?" in Notepad. Nebula uses the screen.
+- Follow-up: after a screen question, ask "and what does the other one do?". The router sees the previous turn and still looks.
+- Long pasted code ("explain this code:" followed by several lines) is answered without a screenshot.

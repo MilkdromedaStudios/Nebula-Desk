@@ -516,3 +516,30 @@ def parse_ddg(html,n=6):
         out.append((clean(title)[:160],href[:300],clean(sn.group(1))[:300] if sn else ""))
         if len(out)>=n: break
     return out
+
+# ---------------------------------------------------------- screen routing ---
+
+_SCREEN=re.compile(r"\b(on (my|the) (screen|display|monitor)|my screen|screenshot|what am i looking at|what('s| is) (on|in) (here|this|front)"
+                   r"|(this|that|these|those) (window|page|screen|error|warning|message|popup|pop-up|dialog|button|icon|menu|tab|app|program|site|website"
+                   r"|file|folder|code|text|image|picture|photo|chart|graph|table|diagram|email|form|setting|field|video|game|document|spreadsheet|slide)s?"
+                   r"|where (is|are|do i|can i|should i)|which button|point (to|at)|show me where|look at|see (this|that|here|it)|read (this|that|it|me)"
+                   r"|(fix|explain|summari[sz]e|translate|describe) (this|that|it|these)\b|\b(in|on|up|over|from|click|tap) here\b|\bhere\s*\?)")
+
+def screen_hint(prompt):
+    """Definite references to what's on screen: no need to ask the router.
+    Long or multi-line prompts (pasted code, text) always go to the router."""
+    p=str(prompt)
+    if len(p)>160 or "\n" in p.strip(): return False
+    return bool(_SCREEN.search(" ".join(p.lower().split())))
+
+ROUTER_MODELS=("openai/gpt-oss-20b","openai/gpt-oss-120b")
+ROUTER_SYSTEM="""Decide whether answering the user's request needs a screenshot of their screen. Reply with JSON only: {"screen": true} or {"screen": false}.
+true: the request is about something currently visible or open (this window, an error showing, a button, "here", what's on screen), asks where something is, or asks to operate something on screen.
+false: general knowledge, facts, rankings, news, definitions, maths, writing, coding help with the code given in the request, opening an app by name, or anything answerable without seeing the screen.
+If previous turns were about the screen and this request continues that thread, answer true."""
+
+def parse_route(raw):
+    """Router reply -> bool; anything unclear means 'look at the screen'."""
+    try: v=extract_json(raw).get("screen")
+    except (ValueError,AttributeError): return True
+    return v if isinstance(v,bool) else True
