@@ -34,4 +34,60 @@ class CoreTests(unittest.TestCase):
     def test_search_modes(self):
         self.assertEqual(search_mode(48),"compact")
         self.assertEqual(search_mode(250),"inline")
+
+class TaskbarTests(unittest.TestCase):
+    def test_follow_autohide_slide(self):
+        # search box discovered while taskbar visible; taskbar slides down 46px
+        self.assertEqual(shift_rect((100,1040,350,1080),(0,1032),(0,1078)),(100,1086,350,1126))
+    def test_visible_fraction(self):
+        mon=(0,0,1920,1080)
+        self.assertEqual(visible_fraction((100,1040,350,1080),mon),1.0)
+        self.assertEqual(visible_fraction((100,1078,350,1118),mon),.05)
+        self.assertEqual(visible_fraction((100,1090,350,1130),mon),0.0)
+    def test_physical_point_scaled_monitor(self):
+        self.assertEqual(physical_point((.5,.5),(1920,0,1536,864),1.25),(1920+960,540))
+
+class ActionTests(unittest.TestCase):
+    def test_explicit_requests_act(self):
+        for p in ["click the save button","Type hello world into notepad","can you click Save for me?","open notepad and type hi","press ctrl+s"]:
+            self.assertTrue(wants_action(p),p)
+    def test_questions_only_point(self):
+        for p in ["where do I click to save?","how do I type an em dash","what is this window?","explain this error","how to open task manager"]:
+            self.assertFalse(wants_action(p),p)
+    def test_actions_parsed_and_gated(self):
+        raw='{"steps":[{"text":"Save","x":500,"y":250,"action":"click"},{"text":"Name","action":"type","value":"report"},{"text":"Run","action":"key","value":"win+r"}]}'
+        p=parse_plan(raw,vision=True)
+        self.assertEqual(p.steps[0].action,Action("click"))
+        self.assertEqual(p.steps[1].action,Action("type","report"))
+        self.assertIsNone(p.steps[2].action)          # Windows key refused
+        self.assertTrue(all(s.action is None for s in allowed_actions(p,False).steps))
+    def test_click_needs_screen_point(self):
+        p=parse_plan('{"steps":[{"text":"Save","x":500,"y":250,"action":"click"}]}',vision=False)
+        self.assertIsNone(p.steps[0].action)
+    def test_action_cap(self):
+        raw='{"steps":['+",".join('{"text":"t%d","action":"type","value":"x"}'%i for i in range(6))+']}'
+        p=parse_plan(raw)
+        self.assertEqual(sum(1 for s in allowed_actions(p,True).steps if s.action),MAX_ACTIONS)
+    def test_keys(self):
+        self.assertEqual(parse_keys("ctrl+s"),[0x11,ord("S")])
+        self.assertEqual(parse_keys("Enter"),[0x0D])
+        for bad in ["win+r","ctrl","rm -rf","",None]:
+            with self.assertRaises(ValueError): parse_keys(bad)
+
+class SearchTests(unittest.TestCase):
+    APPS=[("Notepad","np"),("Notion","no"),("Microsoft Edge","edge"),("Visual Studio Code","code")]
+    def kinds(self,q): return [(r.kind,r.title) for r in search_results(q,self.APPS)]
+    def test_app_first(self): self.assertEqual(self.kinds("notep")[0],("app","Notepad"))
+    def test_initials(self): self.assertEqual(self.kinds("vsc")[0],("app","Visual Studio Code"))
+    def test_open_launches(self): self.assertEqual(self.kinds("open edge")[0],("app","Microsoft Edge"))
+    def test_question_asks_ai(self): self.assertEqual(self.kinds("how do I change my wallpaper?")[0][0],"ask")
+    def test_question_suggests_setting(self): self.assertIn(("setting","Background"),self.kinds("how do I change my wallpaper?"))
+    def test_setting(self): self.assertEqual(self.kinds("bluetooth")[0],("setting","Bluetooth & devices"))
+    def test_calc(self):
+        self.assertEqual(calc("12*(3+4)/2"),"42"); self.assertEqual(calc("2^10"),"1,024"); self.assertEqual(calc("7 x 6"),"42")
+        for bad in ["notepad","9**9**9","__import__('os')","1/0","12"]: self.assertIsNone(calc(bad),bad)
+        self.assertEqual(self.kinds("1+1")[0],("calc","= 2"))
+    def test_unknown_word_offers_ask(self): self.assertEqual(self.kinds("zzqx")[0][0],"ask")
+    def test_empty(self): self.assertEqual(search_results("  ",self.APPS),[])
+
 if __name__=="__main__": unittest.main()

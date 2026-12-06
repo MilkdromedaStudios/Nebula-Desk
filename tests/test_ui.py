@@ -3,34 +3,83 @@ os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
-from nebula.glass import GlassDialog,install_theme
-from nebula.ui import SearchBar
+from nebula.glass import GlassDialog,install_theme,Toggle
+from nebula.ui import SearchBar,Cursor
 from nebula.settings import DEFAULT
+from nebula import brand
+from unittest import mock
+from PySide6.QtGui import QGuiApplication
 
 class UITests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app=QApplication.instance() or QApplication([])
         install_theme(cls.app)
+    def bar(self):
+        b=SearchBar(DEFAULT.copy()); b.apps=[("Notepad","np"),("Paint","mspaint")]; return b
     def test_dialog_is_frameless_tool(self):
         d=GlassDialog("Test"); self.assertTrue(d.windowFlags() & Qt.WindowType.Tool)
         self.assertTrue(d.windowFlags() & Qt.WindowType.FramelessWindowHint)
         self.assertTrue(d.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)); d.close()
-    def test_search_submits_ai_prompt(self):
-        bar=SearchBar(DEFAULT.copy()); messages=[]; bar.sent.connect(messages.append)
-        bar.entry.setText("Hello Nebula"); bar.submit()
-        self.assertEqual(messages,["Hello Nebula"]); self.assertEqual(bar.entry.text(),"")
-        self.assertFalse(bar.windowFlags() & Qt.WindowType.WindowTransparentForInput)
-        bar.popup.close(); bar.close()
+    def test_question_goes_to_ai(self):
+        b=self.bar(); asked=[]; opened=[]; b.sent.connect(asked.append); b.chosen.connect(opened.append)
+        b.entry.setText("What is on my screen?"); b.submit()
+        self.assertEqual(asked,["What is on my screen?"]); self.assertEqual(opened,[]); self.assertEqual(b.entry.text(),"")
+        self.assertFalse(b.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        b.popup.close(); b.close()
+    def test_app_name_opens_app(self):
+        b=self.bar(); asked=[]; opened=[]; b.sent.connect(asked.append); b.chosen.connect(opened.append)
+        b.entry.setText("notep"); b.submit()
+        self.assertEqual(asked,[]); self.assertEqual((opened[0].kind,opened[0].payload),("app","np"))
+        b.popup.close(); b.close()
+    def test_arrow_keys_pick_result(self):
+        b=self.bar(); asked=[]; b.sent.connect(asked.append); b.show()
+        b.entry.setText("notep"); QTest.keyClick(b.entry,Qt.Key.Key_Down); QTest.keyClick(b.entry,Qt.Key.Key_Return)
+        self.assertEqual(asked,["notep"])   # second row is "Ask Nebula"
+        b.popup.close(); b.close()
+    def test_escape_clears(self):
+        b=self.bar(); b.show(); b.entry.setText("paint"); QTest.keyClick(b.entry,Qt.Key.Key_Escape)
+        self.assertEqual(b.entry.text(),""); self.assertFalse(b.popup.isVisible()); b.popup.close(); b.close()
     def test_compact_prompt(self):
-        bar=SearchBar(DEFAULT.copy()); messages=[]; bar.sent.connect(messages.append)
-        bar.set_compact(True); self.assertTrue(bar.entry.isHidden())
-        bar.popup_entry.setText("Compact prompt"); bar.submit_popup()
-        self.assertEqual(messages,["Compact prompt"])
-        bar.set_compact(False); self.assertFalse(bar.entry.isHidden())
-        bar.popup.close(); bar.close()
-    def test_click_glyph_does_not_change_auto_mode(self):
-        bar=SearchBar(DEFAULT.copy()); bar.show()
-        QTest.mouseClick(bar.glyph,Qt.MouseButton.LeftButton)
-        self.assertEqual(bar.cfg["mode"],"auto")
-        bar.popup.close(); bar.close()
+        b=self.bar(); asked=[]; b.sent.connect(asked.append)
+        b.set_compact(True); self.assertTrue(b.entry.isHidden())
+        self.assertFalse(b.popup.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+        b.popup_entry.setText("Compact prompt"); b.submit_popup()
+        self.assertEqual(asked,["Compact prompt"])
+        b.set_compact(False); self.assertFalse(b.entry.isHidden())
+        self.assertTrue(b.popup.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+        b.popup.close(); b.close()
+    def test_inline_flyout_never_steals_focus(self):
+        b=self.bar(); self.assertTrue(b.popup.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus); b.popup.close(); b.close()
+    def test_click_does_not_change_auto_mode(self):
+        b=self.bar(); b.show(); QTest.mouseClick(b,Qt.MouseButton.LeftButton)
+        self.assertEqual(b.cfg["mode"],"auto"); b.popup.close(); b.close()
+    def test_busy_locks_input(self):
+        b=self.bar(); asked=[]; b.sent.connect(asked.append); b.busy(True)
+        b.entry.setText("hello?"); b.submit(); self.assertEqual(asked,[]); b.busy(False); b.close()
+    def test_cursor_is_click_through(self):
+        c=Cursor(DEFAULT.copy())
+        for w in (c,c.bubble): self.assertTrue(w.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        c.place((300,200)); self.assertEqual((c.tip().x(),c.tip().y()),(300,200))
+        c.message("Hello"); c.clear(); c.close(); c.bubble.close()
+    def test_follows_autohide_taskbar(self):
+        g=QGuiApplication.primaryScreen().geometry(); W,H=g.width(),g.height()
+        mon=(0,0,W,H); shown=(0,H-48,W,H); search=(100,H-44,350,H-4)
+        b=self.bar(); b.search,b.search_bar=search,shown
+        with mock.patch("nebula.ui.windows.monitor_for",return_value=mon), mock.patch("nebula.ui.windows.keep_above"):
+            with mock.patch("nebula.ui.windows.taskbar",return_value=shown):
+                b.reposition(); self.assertTrue(b.isVisible()); self.assertTrue(b.anchored)
+                self.assertEqual((b.x(),b.y(),b.width(),b.height()),(100,H-44,250,40))
+            with mock.patch("nebula.ui.windows.taskbar",return_value=(0,H-20,W,H+28)):   # sliding away
+                b.reposition(); self.assertTrue(b.isVisible()); self.assertEqual(b.y(),H-16); self.assertFalse(b.mask().isEmpty())
+            with mock.patch("nebula.ui.windows.taskbar",return_value=(0,H-2,W,H+46)):    # auto-hidden
+                b.reposition(); self.assertFalse(b.isVisible()); self.assertTrue(b.hidden_by_taskbar)
+            with mock.patch("nebula.ui.windows.taskbar",return_value=shown):             # back
+                b.reposition(); self.assertTrue(b.isVisible()); self.assertEqual(b.y(),H-44); self.assertTrue(b.mask().isEmpty())
+        b.popup.close(); b.close()
+    def test_toggle(self):
+        t=Toggle(False); QTest.mouseClick(t,Qt.MouseButton.LeftButton); self.assertTrue(t.isChecked())
+    def test_icon_sizes(self):
+        icon=brand.app_icon(); self.assertFalse(icon.isNull())
+        self.assertGreaterEqual(len(icon.availableSizes()),8)
+if __name__=="__main__": unittest.main()

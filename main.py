@@ -1,6 +1,9 @@
 import sys
 def main():
     if sys.platform!="win32": return 1
+    import ctypes
+    try: ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MilkdromedaStudios.NebulaDesk")
+    except Exception: pass
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QLockFile,QDir
     from nebula.ui import Controller

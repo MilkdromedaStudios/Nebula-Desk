@@ -1,13 +1,21 @@
-"""Supported Win32 window APIs; UIA discovery is best effort, no shell injection."""
+"""Win32 glue: documented user32/shell32/dwm APIs only, no Explorer injection.
+
+Input injection (SendInput) is used only for actions the user explicitly asked
+for in a prompt, or when they pick "Search in Windows" in the smart bar.
+"""
 import ctypes as C
 from ctypes import wintypes as W
-import sys
+import json, os, re, subprocess, sys, time
+from pathlib import Path
 from .core import valid_search
-if sys.platform=="win32":
-    u=C.windll.user32; k=C.windll.kernel32
+WIN=sys.platform=="win32"
+if WIN:
+    u=C.windll.user32; k=C.windll.kernel32; sh=C.windll.shell32
     u.FindWindowW.argtypes=[W.LPCWSTR,W.LPCWSTR]; u.FindWindowW.restype=W.HWND
     u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]; u.GetWindowRect.restype=W.BOOL
     u.GetForegroundWindow.restype=W.HWND
+    u.SetForegroundWindow.argtypes=[W.HWND]; u.SetForegroundWindow.restype=W.BOOL
+    u.IsWindow.argtypes=[W.HWND]; u.IsWindow.restype=W.BOOL
     u.GetWindowThreadProcessId.argtypes=[W.HWND,C.POINTER(W.DWORD)]; u.GetWindowThreadProcessId.restype=W.DWORD
     k.OpenProcess.argtypes=[W.DWORD,W.BOOL,W.DWORD]; k.OpenProcess.restype=W.HANDLE
     k.QueryFullProcessImageNameW.argtypes=[W.HANDLE,W.DWORD,W.LPWSTR,C.POINTER(W.DWORD)]; k.QueryFullProcessImageNameW.restype=W.BOOL
@@ -15,16 +23,55 @@ if sys.platform=="win32":
     u.RegisterHotKey.argtypes=[W.HWND,C.c_int,W.UINT,W.UINT]; u.RegisterHotKey.restype=W.BOOL
     u.UnregisterHotKey.argtypes=[W.HWND,C.c_int]
     u.SetWindowPos.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT]; u.SetWindowPos.restype=W.BOOL
+    u.MonitorFromRect.argtypes=[C.POINTER(W.RECT),W.DWORD]; u.MonitorFromRect.restype=W.HANDLE
+    u.GetCursorPos.argtypes=[C.POINTER(W.POINT)]; u.GetCursorPos.restype=W.BOOL
+    u.SetCursorPos.argtypes=[C.c_int,C.c_int]; u.SetCursorPos.restype=W.BOOL
+    u.GetAsyncKeyState.argtypes=[C.c_int]; u.GetAsyncKeyState.restype=C.c_short
+    u.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPCWSTR,W.UINT,W.UINT,C.POINTER(C.c_size_t)]
+    u.SendMessageTimeoutW.restype=C.c_size_t
+
+class MONITORINFO(C.Structure):
+    _fields_=[("cbSize",W.DWORD),("rcMonitor",W.RECT),("rcWork",W.RECT),("dwFlags",W.DWORD)]
+class APPBARDATA(C.Structure):
+    _fields_=[("cbSize",W.DWORD),("hWnd",W.HWND),("uCallbackMessage",W.UINT),("uEdge",W.UINT),("rc",W.RECT),("lParam",W.LPARAM)]
+class MOUSEINPUT(C.Structure):
+    _fields_=[("dx",W.LONG),("dy",W.LONG),("mouseData",W.DWORD),("dwFlags",W.DWORD),("time",W.DWORD),("dwExtraInfo",C.c_size_t)]
+class KEYBDINPUT(C.Structure):
+    _fields_=[("wVk",W.WORD),("wScan",W.WORD),("dwFlags",W.DWORD),("time",W.DWORD),("dwExtraInfo",C.c_size_t)]
+class HARDWAREINPUT(C.Structure):
+    _fields_=[("uMsg",W.DWORD),("wParamL",W.WORD),("wParamH",W.WORD)]
+class _INPUTUNION(C.Union):
+    _fields_=[("mi",MOUSEINPUT),("ki",KEYBDINPUT),("hi",HARDWAREINPUT)]
+class INPUT(C.Structure):
+    _fields_=[("type",W.DWORD),("u",_INPUTUNION)]
+if WIN:
+    u.GetMonitorInfoW.argtypes=[W.HANDLE,C.POINTER(MONITORINFO)]; u.GetMonitorInfoW.restype=W.BOOL
+    sh.SHAppBarMessage.argtypes=[W.DWORD,C.POINTER(APPBARDATA)]; sh.SHAppBarMessage.restype=C.c_size_t
+    u.SendInput.argtypes=[W.UINT,C.POINTER(INPUT),C.c_int]; u.SendInput.restype=W.UINT
+TAG=0x4E42
+NO_WINDOW=0x08000000
+
+# ----------------------------------------------------------- taskbar state ---
+
 def keep_above(hwnd):
     # HWND_TOPMOST + SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
-    # No key hooks or input injection.
-    if sys.platform=="win32": u.SetWindowPos(hwnd,W.HWND(-1),0,0,0,0,0x0013)
+    if WIN: u.SetWindowPos(hwnd,W.HWND(-1),0,0,0,0,0x0013)
 def taskbar():
-    if sys.platform!="win32": return None
+    if not WIN: return None
     h=u.FindWindowW("Shell_TrayWnd",None); r=W.RECT()
     return (r.left,r.top,r.right,r.bottom) if h and u.GetWindowRect(h,C.byref(r)) else None
+def monitor_for(rect):
+    """Physical bounds of the monitor holding rect (the taskbar's monitor)."""
+    if not WIN or not rect: return None
+    r=W.RECT(*rect); m=u.MonitorFromRect(C.byref(r),2); info=MONITORINFO(); info.cbSize=C.sizeof(MONITORINFO)
+    if not m or not u.GetMonitorInfoW(m,C.byref(info)): return None
+    b=info.rcMonitor; return (b.left,b.top,b.right,b.bottom)
+def autohide():
+    if not WIN: return False
+    d=APPBARDATA(); d.cbSize=C.sizeof(APPBARDATA)
+    return bool(sh.SHAppBarMessage(4,C.byref(d))&1)   # ABM_GETSTATE & ABS_AUTOHIDE
 def search_rect():
-    if sys.platform!="win32": return None
+    if not WIN: return None
     import uiautomation as auto
     bounds=taskbar()
     if not bounds: return None
@@ -43,19 +90,144 @@ def search_rect():
                 if depth<8: queue.extend((c,depth+1) for c in ctrl.GetChildren()[:100])
             except Exception: continue
     return max(candidates,key=lambda r:(r[2]-r[0])*(r[3]-r[1]),default=None)
-def shell_search_active():
-    if sys.platform!="win32": return False
-    h=u.GetForegroundWindow(); pid=W.DWORD()
-    if not h or not u.GetWindowThreadProcessId(h,C.byref(pid)): return False
+
+def _exe(hwnd):
+    pid=W.DWORD()
+    if not hwnd or not u.GetWindowThreadProcessId(hwnd,C.byref(pid)): return "",0
     ph=k.OpenProcess(0x1000,False,pid.value)
-    if not ph: return False
+    if not ph: return "",pid.value
     try:
         buf=C.create_unicode_buffer(2048); n=W.DWORD(len(buf))
-        if not k.QueryFullProcessImageNameW(ph,0,buf,C.byref(n)): return False
-        name=buf.value.rsplit("\\",1)[-1].lower()
-        return name in ("startmenuexperiencehost.exe","searchhost.exe","searchapp.exe","searchui.exe")
+        return (buf.value.rsplit("\\",1)[-1].lower() if k.QueryFullProcessImageNameW(ph,0,buf,C.byref(n)) else ""),pid.value
     finally: k.CloseHandle(ph)
+def shell_search_active():
+    if not WIN: return False
+    return _exe(u.GetForegroundWindow())[0] in ("startmenuexperiencehost.exe","searchhost.exe","searchapp.exe","searchui.exe")
+def foreground():
+    """Foreground HWND if it belongs to another process, else None."""
+    if not WIN: return None
+    h=u.GetForegroundWindow(); pid=W.DWORD()
+    if not h or not u.GetWindowThreadProcessId(h,C.byref(pid)) or pid.value==os.getpid(): return None
+    return int(h)
+def activate(hwnd):
+    if WIN and hwnd and u.IsWindow(hwnd): u.SetForegroundWindow(hwnd); time.sleep(.12)
+
 def register(hwnd):
     return bool(u.RegisterHotKey(int(hwnd),0x4E42,0x0002|0x0004|0x4000,0x20))
 def unregister(hwnd):
     u.UnregisterHotKey(int(hwnd),0x4E42)
+
+# ------------------------------------------------------------- appearance ---
+
+def _reg(path,name,default=None):
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,path) as key: return winreg.QueryValueEx(key,name)[0]
+    except (ImportError,OSError): return default
+def system_dark():
+    """Taskbar follows the *system* theme, not the app theme."""
+    return _reg(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","SystemUsesLightTheme",0)==0
+def accent():
+    """Windows accent colour as #rrggbb, if set."""
+    v=_reg(r"Software\Microsoft\Windows\DWM","AccentColor")
+    return None if v is None else "#%02x%02x%02x"%(v&255,(v>>8)&255,(v>>16)&255)
+def windows11():
+    return WIN and sys.getwindowsversion().build>=22000
+
+SEARCH_KEY=r"Software\Microsoft\Windows\CurrentVersion\Search"
+def searchbox_mode():
+    """0 hidden, 1 icon, 2 search box, 3 icon + label (Settings → Taskbar → Search)."""
+    return _reg(SEARCH_KEY,"SearchboxTaskbarMode")
+def set_searchbox_mode(value):
+    """Same per-user value the Windows Settings page writes; then ask the
+    taskbar to re-read its settings."""
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER,SEARCH_KEY) as key:
+        winreg.SetValueEx(key,"SearchboxTaskbarMode",0,winreg.REG_DWORD,int(value))
+    out=C.c_size_t()
+    u.SendMessageTimeoutW(W.HWND(0xFFFF),0x001A,0,"TraySettings",0x0002,1500,C.byref(out))
+
+# ------------------------------------------------------------------ input ---
+
+def _send(*items):
+    arr=(INPUT*len(items))(*items)
+    if u.SendInput(len(items),arr,C.sizeof(INPUT))!=len(items): raise RuntimeError("Windows blocked the input (an elevated window may be focused).")
+def _mouse(flags,data=0):
+    return INPUT(0,_INPUTUNION(mi=MOUSEINPUT(0,0,data&0xFFFFFFFF,flags,0,TAG)))
+EXTENDED={0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2D,0x2E}
+def _key(vk,up=False,scan=0,unicode=False):
+    flags=(0x0002 if up else 0)|(0x0004 if unicode else 0)|(0x0001 if vk in EXTENDED and not unicode else 0)
+    return INPUT(1,_INPUTUNION(ki=KEYBDINPUT(0 if unicode else vk,scan,flags,0,TAG)))
+def cursor_pos():
+    if not WIN: return (0,0)
+    p=W.POINT(); u.GetCursorPos(C.byref(p)); return (p.x,p.y)
+def escape_down():
+    return WIN and bool(u.GetAsyncKeyState(0x1B)&0x8000)
+def click(x,y,kind="click",restore=True):
+    """Physical-pixel click. The user's pointer is put back afterwards."""
+    old=cursor_pos(); u.SetCursorPos(int(x),int(y)); time.sleep(.04)
+    down,up=(0x0008,0x0010) if kind=="right_click" else (0x0002,0x0004)
+    for i in range(2 if kind=="double_click" else 1):
+        _send(_mouse(down),_mouse(up)); time.sleep(.06)
+    time.sleep(.12)
+    if restore: u.SetCursorPos(*old)
+    return old
+def scroll(x,y,notches,restore=True):
+    old=cursor_pos(); u.SetCursorPos(int(x),int(y)); time.sleep(.04)
+    _send(_mouse(0x0800,120*int(notches))); time.sleep(.1)
+    if restore: u.SetCursorPos(*old)
+def type_text(text,stop=lambda:False):
+    """Unicode typing into the focused window, in small bursts."""
+    chunk=[]
+    def flush():
+        if chunk: _send(*chunk); chunk.clear(); time.sleep(.012)
+    for ch in text.replace("\r\n","\n").replace("\r","\n"):
+        if stop(): break
+        if ch=="\n": chunk+= [_key(0x0D),_key(0x0D,True)]
+        elif ch=="\t": chunk+= [_key(0x09),_key(0x09,True)]
+        else:
+            units=ch.encode("utf-16-le")
+            for i in range(0,len(units),2):
+                cu=int.from_bytes(units[i:i+2],"little"); chunk+=[_key(0,scan=cu,unicode=True),_key(0,True,scan=cu,unicode=True)]
+        if len(chunk)>=48: flush()
+    flush()
+def press(vks):
+    """Press a combo (modifiers first) and release in reverse."""
+    _send(*[_key(v) for v in vks],*[_key(v,True) for v in reversed(vks)])
+def open_native_search(query):
+    """Open Windows' own Search and hand it the query (user-initiated)."""
+    press([0x5B]); time.sleep(.5); type_text(query)
+
+# ------------------------------------------------------------------- apps ---
+
+def start_menu_links():
+    roots=[Path(os.environ.get("APPDATA",""))/"Microsoft/Windows/Start Menu/Programs",
+           Path(os.environ.get("PROGRAMDATA",""))/"Microsoft/Windows/Start Menu/Programs"]
+    out={}
+    for root in roots:
+        if not root.is_dir(): continue
+        for p in root.rglob("*.lnk"):
+            n=p.stem
+            if re.search(r"\b(uninstall|readme|help|documentation|license|website)\b",n,re.I): continue
+            out.setdefault(n.lower(),(n,str(p)))
+    return out
+def start_apps():
+    """[(name, launch id)] from Get-StartApps (Win32 + Store apps); .lnk scan as fallback."""
+    links=start_menu_links()
+    try:
+        cmd="[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"
+        r=subprocess.run(["powershell","-NoProfile","-NonInteractive","-Command",cmd],capture_output=True,timeout=25,creationflags=NO_WINDOW)
+        data=json.loads(r.stdout.decode("utf-8","replace") or "[]")
+        data=[data] if isinstance(data,dict) else data
+        apps={}
+        for d in data:
+            n,i=str(d.get("Name") or "").strip(),str(d.get("AppID") or "").strip()
+            if n and i and not re.search(r"\b(uninstall|readme)\b",n,re.I): apps.setdefault(n.lower(),(n,i))
+        if apps: return sorted(apps.values())
+    except Exception: pass
+    return sorted(links.values())
+def launch(app_id):
+    if re.match(r"^[a-zA-Z]:\\",app_id): os.startfile(app_id)
+    else: subprocess.Popen(["explorer.exe","shell:AppsFolder\\"+app_id],creationflags=NO_WINDOW)
+def open_uri(uri):
+    os.startfile(uri)
