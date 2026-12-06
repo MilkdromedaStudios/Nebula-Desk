@@ -73,3 +73,13 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Speech text: replies with links, `code` or bold are read naturally, with no URLs read out.
 - Usage: after an answer, Tray → Last reply ends with "Groq: N requests · N tokens". The tray tooltip and Settings → Groq usage show the requests left today.
 - Rate limit: a run of ten web-search questions uses noticeably fewer tokens than v0.7.0. Compare the Groq console's usage page.
+
+## v0.9 checks
+
+- Natural voice, before download: Settings → Voice shows "Natural voice · Download (255 MB)". With Talk back on, the first spoken reply shows a one-time tray tip, and Nebula uses a Windows voice.
+- Download: press Download and close Settings. The tray tooltip shows progress, and a tray message says the voice is ready. Reopen Settings: it says Installed, and the Voice list shows Natural · Woman 1–5 and Man 1–5. Pull the network cable mid-download, then press Download again: the download resumes file by file and still verifies.
+- Speaking: ask by voice. The reply sounds natural, starts within about a second, and each bubble waits for its speech. Esc stops it at once. The mic stops it before listening. Plugging in headphones between replies moves speech to them.
+- Speed −5 and 5 and each voice in Test. Language Spanish or French: a reply in that language has the right accent.
+- Memory: Task Manager shows Nebula about 300 MB larger after a spoken reply, and back down five minutes later.
+- Fallback: delete %LOCALAPPDATA%\NebulaDesk\voices while Nebula runs. The next reply uses the Windows voice without an error.
+- Choosing a Windows voice in the list keeps using it even with the natural voice installed.

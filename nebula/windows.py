@@ -404,6 +404,42 @@ class Microphone:
 
 # ------------------------------------------------------------ voice reply ---
 
+class WavePlayer:
+    """Plays mono float samples through winmm's waveOut on the default output.
+    stop() cuts playback off at once; close() releases the device."""
+    def __init__(self,rate):
+        if not WIN: raise RuntimeError("Speech playback needs Windows.")
+        self.wm=C.WinDLL("winmm"); self.rate=int(rate); self.h=W.HANDLE(); self.open=False; self.hdr=None; self.buf=None
+    def _open(self):
+        if self.open: return
+        f=_WAVEFORMATEX(1,1,self.rate,self.rate*2,2,16,0)
+        code=self.wm.waveOutOpen(C.byref(self.h),W.UINT(0xFFFFFFFF),C.byref(f),C.c_size_t(0),C.c_size_t(0),W.DWORD(0))
+        if code: raise RuntimeError(f"Nebula couldn't open your speakers (error {code}).")
+        self.open=True
+    def play(self,samples):
+        import numpy as np
+        self._release(); self._open()
+        data=(np.clip(samples,-1,1)*32767).astype("<i2").tobytes()
+        if not data: return
+        size=C.sizeof(_WAVEHDR); self.buf=C.create_string_buffer(data,len(data))
+        self.hdr=_WAVEHDR(C.cast(self.buf,C.c_void_p),len(data),0,0,0,0,None,0)
+        self.wm.waveOutPrepareHeader(self.h,C.byref(self.hdr),size); self.wm.waveOutWrite(self.h,C.byref(self.hdr),size)
+    def playing(self):
+        h=self.hdr
+        return bool(h is not None and not h.dwFlags & 1)    # WHDR_DONE
+    def _release(self):
+        if self.hdr is not None and self.open:
+            self.wm.waveOutUnprepareHeader(self.h,C.byref(self.hdr),C.sizeof(_WAVEHDR))
+        self.hdr=None; self.buf=None
+    def stop(self):
+        if self.open: self.wm.waveOutReset(self.h)
+        self._release()
+    def close(self):
+        """Let go of the device between replies, so a newly plugged-in headset is used next time."""
+        self.stop()
+        if self.open: self.wm.waveOutClose(self.h); self.open=False
+
+
 class Speaker:
     """Windows' built-in text-to-speech (SAPI): offline, free, no API quota."""
     def __init__(self): self.v=None; self.ok=WIN
