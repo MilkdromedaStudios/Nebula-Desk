@@ -3,7 +3,7 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.5.0 · Windows 10/11 x64
+Milkdromeda Studios · v0.11.0 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screen when you allow it, and can click and type for you, but only when you ask.
 
@@ -44,6 +44,10 @@ Nebula adopts the taskbar Search box in place. It doesn't add a second bar besid
 Use ↑/↓ and Enter to choose a result, or Esc to close. When Search is an icon, Nebula becomes a sparkle button that opens the same flyout. Settings → *Windows Search style* → **Use search box** switches Windows to the full box, the same per-user setting as Windows Settings → Taskbar → Search.
 
 The Win key still opens normal Start search, and Nebula steps aside while Start is open. No Explorer injection and no keyboard hooks.
+
+## Your companion
+
+Nebula is now a little expressive cursor pet by default. The home icon in the search bar has a face, and the flying default cursor blinks, smiles, and looks curious or thoughtful. Right-click the tray icon → **♥ Companion home…** to rename it, pet it, feed it Stardust, or play a short desktop flight. Care is local and never sends a prompt to an AI provider. Completed AI tasks give 10 XP and 3 Stardust; every 50 XP is a level. Comet (level 5), Nova (15), and Celestial (30) unlock automatic cosmetic colors. There is no decay, obligation, payment or functionality gate. Progress is saved in `%LOCALAPPDATA%\NebulaDesk\companion.json`. Turn **Pet appearance** off in the tray to restore the regular cursor. Imported skins and non-default cursor styles remain unchanged. Reduce motion still works.
 
 ## Nebula's cursor
 

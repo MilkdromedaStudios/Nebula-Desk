@@ -97,3 +97,9 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 ## v0.10.1 checks
 
 - On Groq, ask ten mixed questions, some needing web search ("what's the newest Windows build?") and some long ("explain how to set up a VPN on Windows step by step"). None should end in "HTTP 400". A rare failure now shows Groq's own reason.
+
+## v0.11 companion checks
+
+- Fresh/default cursor: visible eyes and expression in both the taskbar icon and the flying pointer. Custom cursor images, classic styles, and Reduce Motion still work.
+- Tray → Companion home: rename, pet, feed, and play. Each interaction is local; no AI provider call. Play flies and returns home, while native Win search still works. Try while an AI task is running: care must not interrupt it.
+- Finish a successful AI request: +10 XP and +3 Stardust; failed or cancelled requests earn nothing. Level changes update the pet color. Restart and verify persistence. Disable pet appearance from the tray; normal assistant features remain available.

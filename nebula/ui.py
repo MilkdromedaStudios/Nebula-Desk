@@ -16,6 +16,8 @@ from .core import (duration, screen_point, physical_point, valid_search, logical
 from .agent import Agent, RateLimited
 from .groq import usage
 from .skins import read_skin
+from .pet import Companion
+from .pet_ui import PetHome, paint_pet
 from .glass import (STYLE, GlassDialog, draw_panel, draw_shadow, question, warning, Toggle, card, setting_row,
                     divider, buttons, ACCENT, MUTED, SUBTLE, TEXT, SHADOW)
 F = Qt.WindowType
@@ -133,6 +135,7 @@ class Cursor(QWidget):
         super().__init__(None, PASSIVE); overlay(self)
         self.cfg = cfg; self.frames = []; self.index = 0; self.pointer = None; self.dpr = 0
         self.state = "idle"; self.phase = 0.0; self.ripple = None; self.tag = False
+        self.pet_mood = ""; self.pet_palette = None
         self.bubble = Bubble()
         self.fade = QPropertyAnimation(self.bubble, b"windowOpacity", self); self.fade.setDuration(160); self.fade.finished.connect(self.faded)
         self.typing = QTimer(self); self.typing.setInterval(16); self.typing.timeout.connect(self.type_next)
@@ -364,6 +367,10 @@ class Cursor(QWidget):
             p.scale(self.scale * (self.stretch + sq), self.scale * (1 / self.stretch - sq))
             if self.frames:
                 p.drawPixmap(QPointF(0, 0), self.frames[self.index][0])
+            elif self.cfg.get("pet_mode", True) and self.cfg.get("cursor_style","nebula") == "nebula":
+                size = self.cfg["size"]
+                mood = self.pet_mood or ("thinking" if self.state=="thinking" else "curious" if self.flight or self.state=="acting" else "happy" if self.bubble.isVisible() else "curious")
+                paint_pet(p, QRectF(-.5,-.5,size-2,size-2), mood, blink=not reduced and now % 4.2 < .13, palette=self.pet_palette)
             else:
                 self.render(); pm, off = self.pointer
                 p.drawPixmap(QPointF(-off.x(), -off.y()), pm)
@@ -636,6 +643,8 @@ class SearchBar(QWidget):
         self.setMouseTracking(True); self.setCursor(Qt.CursorShape.IBeamCursor)
         self.popup.set_compact(False); self.chip = ""
         self.glow = 0.0; self.glow_timer = QTimer(self); self.glow_timer.setInterval(16); self.glow_timer.timeout.connect(self.glow_step)
+        self.pet_palette = None; self.pet_awake = False
+        self.pet_timer = QTimer(self); self.pet_timer.setInterval(240); self.pet_timer.timeout.connect(lambda: self.update() if self.isVisible() and self.cfg.get("pet_mode",True) else None); self.pet_timer.start()
         self.cool_until = 0.0; self.cool_timer = QTimer(self); self.cool_timer.setInterval(1000); self.cool_timer.timeout.connect(self.cool_step)
         self.is_busy = False; self.listening = ""
         self.mic = MicButton(self); self.mic.setVisible(bool(cfg.get("voice", True)))
@@ -675,7 +684,7 @@ class SearchBar(QWidget):
                 p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 5, 5)
             s = min(r.width(), r.height()) * .42
             self.paint_glow(p, r.center(), s)
-            brand.mark(p, QRectF(r.center().x() - s / 2, r.center().y() - s / 2, s, s)); p.end(); return
+            self.paint_home_pet(p, r.center(), s); p.end(); return
         body = self.pill().adjusted(.5, .5, -.5, -.5)
         rad = body.height() / 2 if (self.win11 or not self.anchored) else 2
         if self.dark:
@@ -692,7 +701,7 @@ class SearchBar(QWidget):
             p.fillRect(QRectF(body.left(), body.bottom() - 2, body.width(), 2), g); p.setClipping(False)
         s = min(14.0, body.height() * .46)
         self.paint_glow(p, QPointF(14 + s / 2, r.center().y()), s)
-        brand.mark(p, QRectF(14, r.center().y() - s / 2, s, s))
+        self.paint_home_pet(p, QPointF(14 + s/2,r.center().y()), s)
         if self.chip:
             f = QFont(QApplication.font()); f.setPixelSize(11); f.setWeight(QFont.Weight.DemiBold); p.setFont(f)
             w = QFontMetrics(f).horizontalAdvance(self.chip) + 14
@@ -700,6 +709,12 @@ class SearchBar(QWidget):
             p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(139, 92, 246, 60 if self.dark else 40)); p.drawRoundedRect(box, 8, 8)
             p.setPen(QColor(brand.LILAC if self.dark else "#5b21b6")); p.drawText(box, Qt.AlignmentFlag.AlignCenter, self.chip)
         p.end()
+    def paint_home_pet(self,p,c,s):
+        if not self.cfg.get("pet_mode",True):
+            brand.mark(p,QRectF(c.x()-s/2,c.y()-s/2,s,s)); return
+        size=min(self.height()-4, max(16,s*1.22))
+        mood="thinking" if self.is_busy or self.listening else "happy" if self.pet_awake or self.hover else "sleep"
+        paint_pet(p,QRectF(c.x()-size/2,c.y()-size/2,size,size),mood,blink=not self.cfg.get("reduce_motion") and time.monotonic()%4.5<.18,palette=self.pet_palette,pointing=False)
     def pill(self):
         """The visible pill: slim and centred in the taskbar slot. The window
         itself still covers the whole native Search button to catch clicks."""
@@ -1283,6 +1298,7 @@ class Controller(QObject):
         self.steps = []; self.total = 0; self.history = []; self.last_reply = ""; self.last_code = ""; self.capture_rect = None; self.capture_dpr = 1.0
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
         self.status = ""; self.hovering = False; self.box = None
+        self.pet_file = settings.ROOT / "companion.json"; self.pet = Companion.load(self.pet_file); self.pet_dialog = None
         self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
         natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
         self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
@@ -1291,6 +1307,7 @@ class Controller(QObject):
         self.cursor.home = True   # Nebula starts tucked into the search bar
         self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result); self.bar.mic.clicked.connect(self.voice)
         self.bar.reposition()
+        self.refresh_pet()
         self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip(f"Nebula Desk {__version__}")
         m = self.menu = QMenu(); m.setWindowFlag(F.FramelessWindowHint, True); m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(STYLE)
         m.addAction("Ask Nebula\tCtrl+Alt+Space", self.focus_input)
@@ -1302,6 +1319,8 @@ class Controller(QObject):
         self.provider_menu = m.addMenu("AI provider"); self.provider_menu.setStyleSheet(STYLE)
         self.provider_menu.aboutToShow.connect(self.fill_provider_menu)
         m.addSeparator()
+        m.addAction("♥ Companion home…", self.open_pet)
+        self.pet_toggle = m.addAction("Pet appearance"); self.pet_toggle.setCheckable(True); self.pet_toggle.setChecked(self.cfg.get("pet_mode",True)); self.pet_toggle.triggered.connect(self.set_pet_mode)
         m.addAction("Last reply / code", self.show_code); m.addAction("Show demo", self.demo)
         m.addAction("Show / hide overlays", self.toggle); m.addAction("Settings…", self.open_settings)
         self.update_action = m.addAction("Check for updates", lambda: self.check_updates(manual=True))
@@ -1330,6 +1349,46 @@ class Controller(QObject):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
     def activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger: self.focus_input()
+
+    # ------------------------------------------------------------ pet ---
+    def refresh_pet(self):
+        self.cursor.pet_palette = self.pet.palette; self.bar.pet_palette = self.pet.palette
+        self.cursor.update(); self.bar.update()
+        if self.pet_dialog: self.pet_dialog.refresh()
+    def save_pet(self):
+        try: self.pet.save(self.pet_file)
+        except OSError as e:
+            if hasattr(self,"tray"): self.tray.showMessage("Companion progress",f"Could not save progress: {e}")
+        self.refresh_pet()
+    def set_pet_mode(self,enabled):
+        self.cfg["pet_mode"]=bool(enabled)
+        try: settings.save(self.cfg)
+        except OSError as e: self.tray.showMessage("Companion settings",str(e))
+        if hasattr(self,"pet_toggle"): self.pet_toggle.setChecked(bool(enabled))
+        self.refresh_pet()
+    def open_pet(self):
+        if self.pet_dialog: self.pet_dialog.show(); self.pet_dialog.raise_(); self.pet_dialog.activateWindow(); return
+        self.pet_dialog=PetHome(self); self.pet_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.pet_dialog.finished.connect(self.pet_closed); self.pet_dialog.show(); self.pet_dialog.raise_(); self.pet_dialog.activateWindow()
+    def pet_closed(self,_): self.pet_dialog=None
+    def pet_care(self,kind):
+        if self.busy or self.hidden or self.listening or self.capturing: return "Let me finish what I am doing first."
+        if not self.cfg.get("pet_mode",True): self.set_pet_mode(True)
+        message=self.pet.care(kind); self.save_pet(); self.cursor.clear(); self.cursor.pet_mood={"pet":"happy","feed":"feed","play":"play"}[kind]
+        self.bar.pet_awake=True; self.bar.update(); self.talk_mode(False)
+        def done():
+            self.cursor.pet_mood=""; self.bar.pet_awake=False; self.bar.update(); self.finish(); self.retreat()
+        def cheer():
+            if not self.cfg.get("reduce_motion"): self.cursor.burst(self.cursor.tipf,18,125,colors=("#f9a8d4","#c4b5fd","#fde68a"))
+            self.cursor.message(message,done,hold=3000,badge="Companion")
+        self.busy=True; self.bar.busy(True); self.stop_action.setEnabled(True)
+        def arrive():
+            if kind=="play":
+                point=self.hover_point(); scr=QGuiApplication.screenAt(point) or self.qt.primaryScreen(); g=scr.availableGeometry()
+                x=max(g.left()+35,min(g.right()-40,point.x()+110)); y=max(g.top()+35,min(g.bottom()-40,point.y()-70))
+                self.cursor.go((x,y),lambda:self.cursor.go(point,cheer))
+            else: cheer()
+        self.out(lambda:self.cursor.go(self.hover_point(),arrive)); return message
 
     # ------------------------------------------------------------ loops ---
     def frame(self):
@@ -1608,6 +1667,9 @@ class Controller(QObject):
         if not self.busy: return
         if not self.steps:
             if self.box: self.box.commit(); self.box = None   # it worked: keep what Nebula learned
+            if hasattr(self,"pet") and self.cfg.get("pet_mode",True):
+                old=self.pet.level; self.pet.complete(); self.save_pet()
+                if self.pet.level>old: self.tray.showMessage("Companion leveled up!",f"{self.pet.name} is now level {self.pet.level} · {self.pet.stage}")
             self.finish(); self.retreat(); return
         s = self.steps.pop(0); n = self.total - len(self.steps)
         point = screen_point(s.point, self.capture_rect) if s.point and self.capture_rect else None
@@ -1665,6 +1727,7 @@ class Controller(QObject):
         self.steps = []; self.acting = False; self.say_and_leave(text)
     def finish(self):
         self.busy = False; self.acting = False; self.bar.busy(False); self.cursor.set_state("idle"); self.stop_action.setEnabled(False)
+        self.cursor.pet_mood=""; self.bar.pet_awake=False; self.bar.update()
     def error(self, msg):
         if not self.busy: return
         self.say_and_leave(msg)
@@ -1767,6 +1830,7 @@ class Controller(QObject):
     def quit(self):
         self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop()
         self.voice_stop.set()
+        if self.pet_dialog: self.pet_dialog.close()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
         if self.voice_key_ok: windows.unregister(self.bar.winId(), windows.HOTKEY_VOICE)
         self.cursor.clear(); self.cursor.bubble.close(); self.cursor.close(); self.bar.popup.close(); self.bar.close(); self.tray.hide(); self.qt.quit()
