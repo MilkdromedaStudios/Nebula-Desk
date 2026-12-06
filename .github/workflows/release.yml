@@ -1,0 +1,81 @@
+name: Release
+# Push a tag like v0.4.0 to build, test, package and publish that version.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)publish, e.g. v0.4.0'
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: nebula-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: windows-2025
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Check version matches tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (python -c "import nebula; print(nebula.__version__)").Trim()
+          if ("v$v" -ne $env:TAG) { throw "nebula/__init__.py says $v but the tag is $env:TAG" }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m compileall -q main.py nebula
+      - run: python -m unittest discover -s tests -v
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name NebulaDesk --icon assets/nebula.ico --collect-all rapidocr_onnxruntime --collect-all onnxruntime --collect-all uiautomation --hidden-import keyring.backends.Windows main.py
+      - name: Package installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'dist/NebulaDesk/NebulaDesk.exe')) { throw 'PyInstaller output missing' }
+          Move-Item dist/NebulaDesk payload
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          & $iscc "/DAppVersion=$env:VERSION" 'installer/nebula.iss'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path 'release/NebulaDesk-Setup-x64.exe')) { throw 'Installer compilation failed' }
+          Compress-Archive -Path payload/* -DestinationPath release/NebulaDesk-Portable-x64.zip -CompressionLevel Optimal -Force
+          Get-ChildItem release -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Out-File -FilePath release/SHA256SUMS.txt -Append -Encoding ascii
+          }
+      - name: Publish GitHub release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = @'
+          ## Nebula Desk v0.4.0
+          
+          - **Redesigned UI.** A new app icon, a new animated cursor, and a compact Windows 11-style look with switches and grouped settings.
+          - **Smart search bar.** Nebula sits exactly on the taskbar's Search box and matches its theme. It hides and reappears with an auto-hiding taskbar. Typing ranks apps, Settings pages, maths, Windows search, web search and Ask Nebula.
+          - **Click and type, only when asked.** For prompts like "click Save" or "open Notepad and type hi", Nebula acts, up to 6 times per request. It puts your mouse back after each click and never uses the Windows key. Esc, moving the mouse, or Tray → Stop ends it. Questions only get pointing.
+          
+          **Downloads (Windows 10/11 x64):** `NebulaDesk-Setup-x64.exe` installs for the current user only, with an optional desktop shortcut and start-on-sign-in. `NebulaDesk-Portable-x64.zip` needs no install: extract it and run `NebulaDesk.exe`.
+          
+          The automated tests pass on Windows CI. Clicking, typing and taskbar placement still need hands-on checks on real machines (see QA.md). The installer is unsigned, so SmartScreen may warn you before it runs.
+          '@
+          gh release view $env:TAG --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create $env:TAG release/NebulaDesk-Setup-x64.exe release/NebulaDesk-Portable-x64.zip release/SHA256SUMS.txt --verify-tag --title "Nebula Desk v$env:VERSION" --notes "$notes" --prerelease --repo "${{ github.repository }}"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Release publishing failed' }

@@ -11,7 +11,12 @@ Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts 
 
 ## Downloads
 
-Visit [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases) for the Windows x64 installer and portable ZIP. The installer is unsigned. Published downloads are v0.3.0 until a v0.4.0 build is released. Until then, run v0.4.0 from source.
+Download v0.4.0 from [GitHub Releases](https://github.com/MilkdromedaStudios/Nebula-Desk/releases/tag/v0.4.0):
+
+- `NebulaDesk-Setup-x64.exe` installs for the current user only, with an optional desktop shortcut and an option to start when you sign in.
+- `NebulaDesk-Portable-x64.zip`: extract it and run `NebulaDesk.exe`.
+
+The installer is unsigned, so SmartScreen may warn you. `SHA256SUMS.txt` lists the checksums.
 
 ## Quick start
 
@@ -64,6 +69,9 @@ There's no main window, console or taskbar button. The cursor, its speech card a
 - Your API key is stored in Windows Credential Manager.
 
 ## Build
+
+To publish a release, bump `nebula/__version__`, then push a matching tag such as `v0.4.0`. The Release workflow tests, packages and publishes it.
+
 
 Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe` with the Nebula icon. After a brand change, regenerate the icon with `python tools/make_icon.py`. Keep the whole output directory. The EXE uses windowed mode.
 
