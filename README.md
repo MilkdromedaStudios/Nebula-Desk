@@ -47,7 +47,7 @@ The Win key still opens normal Start search, and Nebula steps aside while Start 
 
 ## Nebula's cursor
 
-Nebula lives in the search bar. For each task, it pops out of the bar's sparkle with a burst and flies to what it wants to show you, along curved paths with a comet trail. It leans into turns, squashes as it lands, floats while it talks and ripples when it clicks. When the task is done, it spirals back into the bar and disappears, and the bar glows to show it's home.
+Nebula lives in the search bar. For each task, it pops out of the bar's sparkle with a burst and flies to what it wants to show you, along curved paths with a comet trail (turn it off in Settings → Cursor → Flight trail). It leans into turns, squashes as it lands, floats while it talks and ripples when it clicks. When the task is done, it spirals back into the bar and disappears, and the bar glows to show it's home.
 
 If Groq's free-plan limit is reached, Nebula says so and flies home to rest. The search bar then shows a countdown until the limit resets.
 

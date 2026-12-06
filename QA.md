@@ -25,7 +25,7 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 
 ## v0.5 checks
 
-- Animation: Nebula pops out of the bar's sparkle, flies on a curve with a trail, and returns into the bar when a task ends. Check it at 100, 150 and 200% DPI and on a second monitor. With an auto-hidden taskbar, it dives off the taskbar's screen edge instead.
+- Animation: Nebula pops out of the bar's sparkle, flies on a curve with a trail, and returns into the bar when a task ends. Check it at 100, 150 and 200% DPI and on a second monitor. With an auto-hidden taskbar, it dives off the taskbar's screen edge instead. Turn off Settings → Cursor → Flight trail and save: the next flight has no streak or sparkles, but the spawn burst and click ripple remain.
 - Groq limit: hit the free limit, or use a key on a throttled plan. Nebula explains, flies home, and the bar counts down. Nothing breaks if you send a prompt during the countdown.
 - Actions while you use your mouse: keep moving the mouse while Nebula clicks a button in Notepad, Settings, Explorer and Edge. The click should land and your pointer should not jump. Check right-click and double-click fall back to a quick pointer borrow. Switching windows mid-typing stops the typing.
 - API key: save it, quit and relaunch; the key is kept. Repeat after an update and in the portable build.

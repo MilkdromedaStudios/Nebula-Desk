@@ -178,8 +178,9 @@ class Cursor(QWidget):
             if f["home"]:
                 k = max(0.0, (t - .62) / .38); self.scale = 1 - ease_in(k); self.spin = 540 * ease_in(k)
             self.tipf = pos; self.move(pos.toPoint() - self.hot)
-            self.trail.append((pos.x(), pos.y(), now))
-            if random.random() < dt * 40: self.burst(pos, 1, 40)
+            if self.cfg.get("trail", True):
+                self.trail.append((pos.x(), pos.y(), now))
+                if random.random() < dt * 40: self.burst(pos, 1, 40)
             if t >= 1.0:
                 self.flight = None
                 if not f["home"]: self.land = (now, .32)
@@ -744,6 +745,8 @@ class Preferences(GlassDialog):
         self.cursor_size = QSpinBox(); self.cursor_size.setRange(20, 100); self.cursor_size.setValue(c["size"]); self.cursor_size.setSuffix(" px"); self.cursor_size.setFixedWidth(90)
         self.speed = QSpinBox(); self.speed.setRange(150, 2500); self.speed.setSingleStep(50); self.speed.setValue(c["speed"]); self.speed.setSuffix(" px/s"); self.speed.setFixedWidth(100)
         s.addWidget(setting_row("Size and speed", "PNG, GIF, WebP, ICO, CUR and ANI supported.", [self.cursor_size, self.speed]))
+        s.addWidget(divider())
+        self.trail = Toggle(c.get("trail", True)); s.addWidget(setting_row("Flight trail", "The comet streak and sparkles Nebula leaves while it flies.", self.trail))
         s = section("Search bar")
         self.mode = QComboBox(); self.mode.addItems(["Adopt Windows Search", "Manual on taskbar", "Floating"]); self.mode.setFixedWidth(190)
         self.mode.setCurrentIndex(["auto", "manual", "floating"].index(c["mode"]))
@@ -789,7 +792,7 @@ class Preferences(GlassDialog):
         c = self.app.cfg.copy()
         try:
             read_skin(self.skin.text(), self.cursor_size.value())
-            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(),
+            c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(),
                      size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked())
             settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)

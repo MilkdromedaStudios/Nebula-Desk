@@ -86,6 +86,13 @@ class UITests(unittest.TestCase):
         c.go_home(lambda: QPointF(b.home_point()),lambda: done.append("home"))
         QTest.qWait(2600); self.assertEqual(done,["arrived","home"]); self.assertTrue(c.home); self.assertFalse(c.isVisible())
         c.close(); c.bubble.close(); b.popup.close(); b.close()
+    def test_trail_can_be_disabled(self):
+        for on in (True,False):
+            c=Cursor(DEFAULT|{"trail":on}); c.spawn(QPoint(100,500),lambda: c.go((400,200),None))
+            seen=0
+            for _ in range(40): QTest.qWait(40); seen=max(seen,len(c.trail))
+            self.assertEqual(seen>0,on)
+            c.close(); c.bubble.close()
     def test_rate_limit_countdown(self):
         b=self.bar(); b.cooldown(42)
         self.assertIn("Groq limit reached",b.entry.placeholderText()); self.assertIn("42s",b.entry.placeholderText())

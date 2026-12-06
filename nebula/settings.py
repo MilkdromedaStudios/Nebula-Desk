@@ -2,7 +2,7 @@ import json, os, sys, subprocess
 from pathlib import Path
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NebulaDesk"
 CONFIG=ROOT/"settings.json"
-DEFAULT=dict(screen=False,ocr=True,actions=True,updates=True,skipped_version="",cursor_path="",size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
+DEFAULT=dict(screen=False,ocr=True,actions=True,updates=True,skipped_version="",cursor_path="",trail=True,size=38,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None)
 def load():
     try:
         d=json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -12,7 +12,7 @@ def load():
             c[k]=max(lo,min(hi,int(c[k])))
         if c["mode"] not in ("auto","manual","floating"): c["mode"]="auto"
         if c["offset"] is not None: c["offset"]=int(c["offset"])
-        for k in ("screen","ocr","startup","actions","updates"): c[k]=c[k] is True
+        for k in ("screen","ocr","startup","actions","updates","trail"): c[k]=c[k] is True
         if not isinstance(c["skipped_version"],str): c["skipped_version"]=""
         if not isinstance(c["prev_searchbox"],int) or isinstance(c["prev_searchbox"],bool): c["prev_searchbox"]=None
         if not isinstance(c["cursor_path"],str): c["cursor_path"]=""
