@@ -7,13 +7,15 @@ TEXT=("openai/gpt-oss-20b","openai/gpt-oss-120b")
 @dataclass(frozen=True)
 class Step:
     text: str
-    point: tuple | None = None
+    point: tuple | None = None      # 0..1 on the captured screenshot
     action: object = None
+    physical: tuple | None = None   # absolute physical pixels (an inspected app control)
 @dataclass(frozen=True)
 class Plan:
     steps: tuple
     code: str = ""
     language: str = ""
+    sources: tuple = ()
 
 def choose_model(available,vision):
     return next((m for m in ((VISION,) if vision else (*TEXT,VISION)) if m in available),None)
@@ -23,26 +25,36 @@ def normalized(v):
         raise ValueError("Invalid coordinate")
     return v/1000
 
-def parse_plan(raw,boxes=(),vision=False):
+def extract_json(raw):
+    """The JSON object in a model reply, tolerating code fences and prose."""
     if not isinstance(raw,str) or len(raw)>100000: raise ValueError("Invalid response")
-    raw=raw.strip()
-    fence=chr(96)*3
+    raw=raw.strip(); fence=chr(96)*3
     if raw.startswith(fence) and raw.endswith(fence): raw=raw.split("\n",1)[-1][:-3].strip()
-    data=json.loads(raw)
+    try: return json.loads(raw)
+    except ValueError:
+        a,b=raw.find("{"),raw.rfind("}")
+        if a<0 or b<=a: raise
+        return json.loads(raw[a:b+1])
+
+def parse_plan(raw,boxes=(),vision=False,elements=None):
+    """elements: {id: (x, y)} physical centres of inspected app controls."""
+    data=extract_json(raw)
     if not isinstance(data,dict) or not isinstance(data.get("steps"),list): raise ValueError("Missing response steps")
     index={str(b["id"]):b for b in boxes}
     steps=[]
     for s in data["steps"][:6]:
         if not isinstance(s,dict) or not isinstance(s.get("text"),str) or not s["text"].strip(): continue
-        point=None
-        if vision:
+        point=None; phys=(elements or {}).get(str(s.get("element_id") or "").lstrip("e#")) if s.get("element_id") is not None else None
+        if vision and not phys:
             t=index.get(str(s.get("target_id")),s)
             try: point=(normalized(t.get("x")),normalized(t.get("y")))
             except ValueError: pass
-        steps.append(Step(s["text"].strip()[:900],point,parse_action(s,point)))
+        steps.append(Step(s["text"].strip()[:900],point,parse_action(s,point or phys),phys))
     if not steps: raise ValueError("Empty response")
     code=data.get("code",""); lang=data.get("language","")
-    return Plan(tuple(steps),code[:30000] if isinstance(code,str) else "",lang[:40] if isinstance(lang,str) else "")
+    src=data.get("sources") if isinstance(data.get("sources"),list) else []
+    src=tuple(dict.fromkeys(u.strip()[:300] for u in src if isinstance(u,str) and re.match(r"https?://[^\s]+$",u.strip())))[:5]
+    return Plan(tuple(steps),code[:30000] if isinstance(code,str) else "",lang[:40] if isinstance(lang,str) else "",src)
 
 def duration(distance,speed):
     return round(max(240,min(2400,distance/max(150,speed)*1000)))
@@ -142,7 +154,7 @@ POINTER_ACTIONS=("click","double_click","right_click","scroll")
 ACTIONS=POINTER_ACTIONS+("type","key","launch","wait")
 MAX_ACTIONS=6
 MAX_TYPED=2000
-_ACT=r"(click|double[- ]?click|right[- ]?click|tap|press|hit|type|write|enter|fill|paste|select|scroll|open|launch|start|run|close|submit|toggle|check|uncheck|do it|go ahead)"
+_ACT=r"(click|double[- ]?click|right[- ]?click|tap|press|hit|type|write|enter|fill|paste|select|scroll|open|launch|start|run|close|submit|toggle|check|uncheck|do it|go ahead|turn (on|off)|switch (on|off|to)|enable|disable|change|set|go to|navigate|save|copy|undo|redo|zoom (in|out)|maximi[sz]e|minimi[sz]e|rename)"
 _ASKING=r"^(how|where|what|why|which|when|who|is|are|does|do|should|could i|can i|will)\b"
 def wants_action(prompt):
     """True only when the user explicitly asks Nebula to act (click/type/...).
@@ -197,8 +209,8 @@ def allowed_actions(plan,allow):
     out=[]; n=0
     for s in plan.steps:
         if s.action and allow and n<MAX_ACTIONS: out.append(s); n+=1
-        else: out.append(Step(s.text,s.point))
-    return Plan(tuple(out),plan.code,plan.language)
+        else: out.append(Step(s.text,s.point,None,s.physical))
+    return Plan(tuple(out),plan.code,plan.language,plan.sources)
 
 # ----------------------------------------------------------- smart search ---
 
@@ -404,3 +416,103 @@ def checksum_for(sums_text,name):
         parts=line.strip().split()
         if len(parts)==2 and parts[1].lstrip("*")==name and re.fullmatch(r"[0-9a-fA-F]{64}",parts[0]): return parts[0].lower()
     return None
+
+# ------------------------------------------------------------------ tools ---
+
+def logical_point(phys,screens):
+    """Physical pixel -> Qt logical global point. screens: (x, y, w, h, dpr)
+    with Qt's native origin and logical size."""
+    px,py=phys
+    for x,y,w,h,dpr in screens:
+        if x<=px<x+w*dpr and y<=py<y+h*dpr: return round(x+(px-x)/dpr),round(y+(py-y)/dpr)
+    return round(px),round(py)
+
+def element_lines(elements):
+    """Compact listing of inspected controls for the model."""
+    return "\n".join(f"e{e['id']} {e['type']} \"{e['name']}\"" + (f" [{e['state']}]" if e.get("state") else "") for e in elements)
+
+_WORD=re.compile(r"[a-z0-9]+")
+_STOP=set("a an the to of in on for and or my me i it is be how do does can could please with from this that what where".split())
+def words(text):
+    return {w for w in _WORD.findall(str(text).lower()) if w not in _STOP and (len(w)>1 or w.isdigit())}
+
+MAX_SKILLS=200
+def upsert_skill(skills,app,task,how,now):
+    """Add or refresh a learned skill. Returns the new list (newest first)."""
+    app=str(app or "").strip().lower()[:60]; task=" ".join(str(task or "").split())[:160]; how=" ".join(str(how or "").split())[:700]
+    if not task or not how: raise ValueError("A skill needs a task and the steps.")
+    key=(app," ".join(sorted(words(task))))
+    rest=[s for s in skills if (s.get("app",""),' '.join(sorted(words(s.get("task",""))))) != key]
+    return ([dict(app=app,task=task,how=how,updated=int(now))]+rest)[:MAX_SKILLS]
+
+def relevant_skills(skills,prompt,app="",n=3):
+    """Learned skills most likely to help with this prompt in this app."""
+    want=words(prompt); app=str(app or "").lower(); scored=[]
+    for s in skills:
+        if not isinstance(s,dict) or not s.get("task") or not s.get("how"): continue
+        overlap=len(want & words(s["task"]+" "+s.get("app","")))
+        if not overlap: continue
+        score=overlap/ max(1,len(words(s["task"]))) + (1.0 if app and s.get("app")==app else 0)
+        if score>=.5: scored.append((score,s.get("updated",0),s))
+    scored.sort(key=lambda t:(t[0],t[1]),reverse=True)
+    return [dict(app=s["app"],task=s["task"],how=s["how"]) for _,_,s in scored[:n]]
+
+def blocked_ip(ip):
+    """Never let the model reach this PC, the LAN or other internal addresses."""
+    import ipaddress
+    a=ipaddress.ip_address(ip)
+    if a.version==6 and a.ipv4_mapped: a=a.ipv4_mapped
+    return a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved or a.is_unspecified
+
+def check_url(url):
+    """Normalise a URL the model wants to read; raises for anything unsafe."""
+    from urllib.parse import urlsplit
+    u=urlsplit(str(url).strip())
+    if u.scheme not in ("http","https") or not u.hostname: raise ValueError("Only http(s) web pages can be read.")
+    if u.username or u.password: raise ValueError("URLs with credentials are not allowed.")
+    host=u.hostname.lower()
+    if host=="localhost" or host.endswith((".local",".lan",".internal",".home",".corp")) or "." not in host.strip("[]"):
+        raise ValueError("Local and intranet addresses are not allowed.")
+    return u.geturl(),host
+
+from html.parser import HTMLParser
+class _Text(HTMLParser):
+    SKIP={"script","style","noscript","svg","nav","footer","header","form","iframe","template","button","aside"}
+    BLOCK={"p","div","br","li","tr","h1","h2","h3","h4","h5","h6","section","article","pre","table","ul","ol","dd","dt"}
+    def __init__(self):
+        super().__init__(convert_charrefs=True); self.out=[]; self.skip=0; self.title=""; self.in_title=False
+    def handle_starttag(self,tag,attrs):
+        if tag in self.SKIP: self.skip+=1
+        elif tag=="title": self.in_title=True
+        if tag in self.BLOCK: self.out.append("\n")
+    def handle_endtag(self,tag):
+        if tag in self.SKIP and self.skip: self.skip-=1
+        elif tag=="title": self.in_title=False
+        if tag in self.BLOCK: self.out.append("\n")
+    def handle_data(self,data):
+        if self.in_title: self.title+=data
+        elif not self.skip: self.out.append(data)
+
+def html_text(html,limit=6000):
+    """(title, readable text) of an HTML page."""
+    p=_Text()
+    try: p.feed(html); p.close()
+    except Exception: pass
+    lines=(" ".join(l.split()) for l in "".join(p.out).splitlines())
+    text="\n".join(l for l in lines if len(l)>1)
+    return " ".join(p.title.split())[:200],text[:limit]
+
+def parse_ddg(html,n=6):
+    """Results from DuckDuckGo's HTML endpoint: [(title, url, snippet)]."""
+    from urllib.parse import parse_qs, unquote, urlsplit
+    out=[]
+    for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<a[^>]+class="result__a"|$)',html,re.S):
+        href,title,rest=m.groups()
+        if "uddg=" in href: href=unquote(parse_qs(urlsplit(href).query).get("uddg",[href])[0])
+        if href.startswith("//"): href="https:"+href
+        if not href.startswith("http") or "duckduckgo.com/y.js" in href: continue
+        sn=re.search(r'class="result__snippet"[^>]*>(.*?)</a>',rest,re.S)
+        clean=lambda t:" ".join(html_text(t)[1].split())
+        out.append((clean(title)[:160],href[:300],clean(sn.group(1))[:300] if sn else ""))
+        if len(out)>=n: break
+    return out

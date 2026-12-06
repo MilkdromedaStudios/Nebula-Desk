@@ -49,10 +49,12 @@ class TaskbarTests(unittest.TestCase):
 
 class ActionTests(unittest.TestCase):
     def test_explicit_requests_act(self):
-        for p in ["click the save button","Type hello world into notepad","can you click Save for me?","open notepad and type hi","press ctrl+s"]:
+        for p in ["click the save button","Type hello world into notepad","can you click Save for me?","open notepad and type hi","press ctrl+s",
+                  "turn on word wrap in notepad","enable dark mode","switch to the Format tab","save this file","zoom in"]:
             self.assertTrue(wants_action(p),p)
     def test_questions_only_point(self):
-        for p in ["where do I click to save?","how do I type an em dash","what is this window?","explain this error","how to open task manager"]:
+        for p in ["where do I click to save?","how do I type an em dash","what is this window?","explain this error","how to open task manager",
+                  "how do I turn on word wrap?","what does disable do here?","is dark mode enabled?"]:
             self.assertFalse(wants_action(p),p)
     def test_actions_parsed_and_gated(self):
         raw='{"steps":[{"text":"Save","x":500,"y":250,"action":"click"},{"text":"Name","action":"type","value":"report"},{"text":"Run","action":"key","value":"win+r"}]}'

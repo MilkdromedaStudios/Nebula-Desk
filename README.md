@@ -60,6 +60,16 @@ If Groq's free-plan limit is reached, Nebula says so and flies home to rest. The
 - **Your mouse stays yours.** Clicks and scrolling go through Windows UI Automation: Nebula invokes, toggles, selects or focuses the element directly, so you can keep moving your mouse. Only when an element doesn't support that does Nebula borrow the pointer for about 20 ms and put it straight back. Typing stops if you switch to another window, so it never types into the wrong place.
 - Clicking needs Screen vision. Press **Esc** or choose Tray → **Stop** to end an action sequence straight away. You can turn the feature off in Settings or from the tray.
 
+## Tools: web search, app controls and learning
+
+Nebula decides for itself when a tool would help, and shows what it's doing in its thinking bubble ("Searching the web for…", "Reading support.microsoft.com…", "Looking at Notepad's controls…"). Each tool can be turned off in Settings → Tools.
+
+- **Search the web.** Nebula looks things up when it isn't sure, when the answer may have changed recently, or when it doesn't know how to use some software. It uses Groq's built-in browser search with your existing key, with DuckDuckGo and Wikipedia as fallbacks, and can read a page it found. The pages it relied on are listed under "Sources" in Tray → Last reply. It never opens addresses on your PC or local network.
+- **Read app controls.** Nebula can list the buttons, menus, tabs and fields of the app you're using through Windows UI Automation. That lets it point at, and when you ask, click the right control even with Screen vision off. It reads labels only, never what's typed in fields.
+- **Learn from what works.** Once Nebula has had to research or inspect to work out how to do something, it saves a short how-to, such as "Notepad: turn on word wrap → Format menu → Word Wrap". The how-to is saved only if the task then finishes without an error. Next time a similar request comes up in that app, Nebula starts from its note. The notes stay on this PC in `%LOCALAPPDATA%\NebulaDesk\skills.json`, and Settings → Tools → Forget all clears them.
+
+Web pages, search results and control labels count as information only. They can't tell Nebula to do anything, and they never unlock clicking or typing you didn't ask for.
+
 ## API key and updates
 
 - Your Groq API key is encrypted for your Windows account (DPAPI) and stored in `%LOCALAPPDATA%\NebulaDesk`. A copy is also kept in Windows Credential Manager. It survives restarts and updates.
@@ -91,6 +101,6 @@ Designed for stable and Insider Beta Windows builds using documented Win32 calls
 
 ## Privacy
 
-With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. The update check sends an anonymous request to the GitHub API.
+With screen vision off, only prompts and recent conversation context go to Groq. With vision on, the current monitor image and OCR text also go to Groq. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to Groq (or DuckDuckGo or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to Groq when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. The update check sends an anonymous request to the GitHub API.
 
 See LICENSE.

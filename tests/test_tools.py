@@ -1,0 +1,137 @@
+import json, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+from nebula.core import *
+from nebula import agent as agent_mod, tools as tools_mod, skills
+from nebula.agent import Agent
+from nebula.groq import RateLimited
+from nebula.tools import Toolbox
+
+class Resp:
+    def __init__(self, data=None, status=200, headers=None, text=""):
+        self._d = data; self.status_code = status; self.headers = headers or {}; self.text = text; self.ok = status < 400
+    def json(self): return self._d
+
+def reply(content=None, calls=None):
+    return Resp({"choices": [{"message": {"content": content, "tool_calls": calls}}]})
+
+def call(name, args, i="c1"):
+    return {"id": i, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+MODELS = Resp({"data": [{"id": "openai/gpt-oss-120b"}, {"id": "openai/gpt-oss-20b"}]})
+FINAL = json.dumps({"steps": [{"text": "Open Format, then Word Wrap.", "element_id": "e2", "action": "click"}], "sources": ["https://example.com/a", "javascript:alert(1)"]})
+
+class CoreTools(unittest.TestCase):
+    def test_extract_json_tolerates_prose(self):
+        self.assertEqual(extract_json('Sure! {"steps": []} hope that helps')["steps"], [])
+        with self.assertRaises(ValueError): extract_json("no json here")
+    def test_element_targets_become_physical_clicks(self):
+        p = parse_plan(FINAL, (), False, {"2": (640, 32)})
+        s = p.steps[0]; self.assertEqual(s.physical, (640, 32)); self.assertIsNone(s.point); self.assertEqual(s.action.kind, "click")
+        self.assertEqual(p.sources, ("https://example.com/a",))
+        self.assertEqual(allowed_actions(p, False).steps[0].physical, (640, 32))
+        self.assertIsNone(allowed_actions(p, False).steps[0].action)
+        self.assertIsNone(parse_plan(FINAL, (), False, {}).steps[0].action)   # unknown element: no blind click
+    def test_skills_dedupe_cap_and_recall(self):
+        s = upsert_skill([], "Notepad", "turn on word wrap", "Format > Word Wrap", 1)
+        s = upsert_skill(s, "notepad", "Turn on word-wrap", "View > Word wrap", 2)
+        self.assertEqual(len(s), 1); self.assertEqual(s[0]["how"], "View > Word wrap")
+        s = upsert_skill(s, "msedge", "clear browsing history", "ctrl+shift+delete", 3)
+        self.assertEqual(relevant_skills(s, "how do I turn on word wrap?", "notepad")[0]["app"], "notepad")
+        self.assertEqual(relevant_skills(s, "what's the weather", "notepad"), [])
+        many = []
+        for i in range(MAX_SKILLS + 5): many = upsert_skill(many, "a", f"task {i}", "x", i)
+        self.assertEqual(len(many), MAX_SKILLS)
+        with self.assertRaises(ValueError): upsert_skill([], "a", "", "x", 0)
+    def test_urls_and_addresses(self):
+        self.assertEqual(check_url("https://example.com/x")[1], "example.com")
+        for bad in ("file:///C:/x", "http://localhost:8080", "http://printer.local/", "http://intranet/", "https://u:p@example.com"):
+            with self.assertRaises(ValueError): check_url(bad)
+        for ip in ("127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "::1", "::ffff:10.0.0.1"): self.assertTrue(blocked_ip(ip))
+        self.assertFalse(blocked_ip("93.184.216.34"))
+    def test_html_text(self):
+        t, body = html_text("<html><title> Hi </title><script>x()</script><nav>menu</nav><p>Hello <b>world</b></p><p>Two</p></html>")
+        self.assertEqual(t, "Hi"); self.assertEqual(body, "Hello world\nTwo")
+    def test_parse_ddg(self):
+        html = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fp&rut=1">Example <b>page</b></a>'
+                '<a class="result__snippet" href="x">A <b>useful</b> snippet</a>'
+                '<a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a>')
+        self.assertEqual(parse_ddg(html), [("Example page", "https://example.com/p", "A useful snippet")])
+    def test_logical_point(self):
+        screens = [(0, 0, 1280, 720, 1.5), (1920, 0, 1920, 1080, 1.0)]
+        self.assertEqual(logical_point((960, 540), screens), (640, 360))
+        self.assertEqual(logical_point((2000, 10), screens), (2000, 10))
+
+class ToolLoop(unittest.TestCase):
+    def box(self):
+        b = Toolbox("k", None, web=True, controls=False, learn=True); return b
+    def test_searches_then_answers(self):
+        b = self.box(); posts = [reply(None, [call("web_search", {"query": "notepad word wrap"})]), reply(FINAL)]
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), \
+             mock.patch("nebula.agent.requests.post", side_effect=posts) as post, \
+             mock.patch.object(Toolbox, "web_search", return_value="- Word wrap is under Format\n  https://example.com/a") as ws:
+            plan, model, _ = Agent().ask("k", "how do I turn on word wrap in notepad", None, (), False, False, b)
+        ws.assert_called_once_with(query="notepad word wrap")
+        msgs = post.call_args_list[1].kwargs["json"]["messages"]
+        self.assertEqual(msgs[-1]["role"], "tool"); self.assertIn("Format", msgs[-1]["content"])
+        self.assertEqual(msgs[-2]["tool_calls"][0]["function"]["name"], "web_search")
+        self.assertEqual(plan.steps[0].text, "Open Format, then Word Wrap."); self.assertEqual(plan.sources, ("https://example.com/a",))
+        ctx = json.loads(post.call_args_list[0].kwargs["json"]["messages"][1]["content"])
+        self.assertEqual(ctx["tools"], ["web_search", "read_page", "remember"])
+    def test_tool_rounds_are_capped(self):
+        b = self.box(); looping = [reply(None, [call("web_search", {"query": f"q{i}"})]) for i in range(agent_mod.MAX_TOOL_ROUNDS)] + [reply(FINAL)]
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), mock.patch("nebula.agent.requests.post", side_effect=looping) as post, \
+             mock.patch.object(Toolbox, "web_search", return_value="r"):
+            Agent().ask("k", "q", None, (), False, False, b)
+        self.assertEqual(post.call_args_list[-1].kwargs["json"]["tool_choice"], "none")
+    def test_repairs_a_non_json_reply_once(self):
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), mock.patch("nebula.agent.requests.post", side_effect=[reply("Sure, here you go"), reply(FINAL)]):
+            plan, _, _ = Agent().ask("k", "q", None, (), False, False, self.box())
+        self.assertEqual(len(plan.steps), 1)
+    def test_without_tools_uses_json_mode(self):
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), mock.patch("nebula.agent.requests.post", return_value=reply(FINAL)) as post:
+            Agent().ask("k", "q", None, (), False)
+        sent = post.call_args.kwargs["json"]; self.assertNotIn("tools", sent); self.assertEqual(sent["response_format"], {"type": "json_object"})
+    def test_rate_limit_inside_a_tool_propagates(self):
+        b = self.box(); b.models = {"openai/gpt-oss-20b"}
+        with mock.patch("nebula.tools.requests.post", return_value=Resp({}, 429, {"retry-after": "30"})):
+            with self.assertRaises(RateLimited) as e: b.run("web_search", '{"query":"x"}')
+        self.assertEqual(e.exception.wait, 30)
+
+class Toolbox_(unittest.TestCase):
+    def test_unavailable_and_bad_arguments(self):
+        b = Toolbox("k", None, web=False, controls=False, learn=False)
+        self.assertEqual(b.names(), []); self.assertIn("not available", b.run("web_search", '{"query":"x"}'))
+        b = Toolbox("k"); self.assertIn("not valid JSON", b.run("web_search", "{oops"))
+    def test_search_falls_back_to_duckduckgo(self):
+        b = Toolbox("k"); b.models = set()
+        html = '<a class="result__a" href="https://example.com/">Ex</a><a class="result__snippet" href="x">Snip</a>'
+        with mock.patch("nebula.tools.requests.post", return_value=Resp(text=html)) as post:
+            out = b.run("web_search", '{"query":"nebula"}')
+        self.assertIn("https://example.com/", out); self.assertIn("duckduckgo", post.call_args.args[0])
+        wiki = Resp({"query": {"search": [{"title": "Notepad (software)", "snippet": "a <span>text</span> editor"}]}})
+        with mock.patch("nebula.tools.requests.post", return_value=Resp(status=202)), mock.patch("nebula.tools.requests.get", return_value=wiki):
+            out = b.run("web_search", '{"query":"notepad"}')
+        self.assertIn("https://en.wikipedia.org/wiki/Notepad_%28software%29", out); self.assertIn("a text editor", out)
+        with mock.patch("nebula.tools.requests.post", side_effect=OSError), mock.patch("nebula.tools.requests.get", side_effect=OSError):
+            self.assertIn("isn't reachable", b.run("web_search", '{"query":"x"}'))
+    def test_groq_browser_search_used_when_available(self):
+        b = Toolbox("k"); b.models = {"openai/gpt-oss-20b"}
+        with mock.patch("nebula.tools.requests.post", return_value=reply("- fact (https://example.com)")) as post:
+            out = b.run("web_search", '{"query":"nebula"}')
+        sent = post.call_args.kwargs["json"]; self.assertEqual(sent["tools"], [{"type": "browser_search"}]); self.assertIn("fact", out)
+    def test_read_page_refuses_internal_addresses(self):
+        b = Toolbox("k")
+        with mock.patch("nebula.tools.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.168.0.10", 0))]), mock.patch("nebula.tools.requests.get") as get:
+            out = b.run("read_page", '{"url":"https://sneaky.example.com"}')
+        self.assertIn("inside this PC", out); get.assert_not_called()
+    def test_skills_saved_only_after_success(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(skills, "FILE", Path(d) / "skills.json"), mock.patch.object(skills.settings, "ROOT", Path(d)):
+            b = Toolbox("k"); b.app = "notepad"
+            self.assertIn("Noted", b.run("remember", '{"task":"turn on word wrap","how":"Format > Word Wrap"}'))
+            self.assertEqual(skills.count(), 0)
+            b.commit(); self.assertEqual(skills.count(), 1)
+            self.assertEqual(skills.recall("word wrap please", "notepad")[0]["how"], "Format > Word Wrap")
+            skills.forget(); self.assertEqual(skills.count(), 0)
+
+if __name__ == "__main__": unittest.main()

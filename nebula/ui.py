@@ -6,11 +6,12 @@ from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRe
                            QDesktopServices, QFontDatabase, QPainterPath, QLinearGradient, QRadialGradient)
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
-                               QFileIconProvider)
-from . import settings, windows, brand, updater, __version__
+                               QFileIconProvider, QScrollArea, QFrame)
+from . import settings, windows, brand, updater, skills, __version__
+from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
-                   POINTER_ACTIONS, pill_height, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
+                   POINTER_ACTIONS, pill_height, logical_point, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
 from .agent import Agent, RateLimited
 from .skins import read_skin
 from .glass import (STYLE, GlassDialog, draw_panel, draw_shadow, question, warning, Toggle, card, setting_row,
@@ -31,6 +32,7 @@ class Bridge(QObject):
     update_found = Signal(object)
     update_progress = Signal(int)
     update_ready = Signal(str)
+    progress = Signal(str)
 
 
 def overlay(w):
@@ -723,7 +725,12 @@ class Hotkey(QAbstractNativeEventFilter):
 class Preferences(GlassDialog):
     def __init__(self, app):
         super().__init__("Nebula settings"); self.app = app; c = app.cfg; self.setFixedWidth(520 + SHADOW * 2)
-        b = self.body
+        # Sections scroll inside the dialog so it fits any screen and scaling.
+        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        inner = QWidget(); b = QVBoxLayout(inner); b.setContentsMargins(0, 0, 6, 0); b.setSpacing(10)
+        self.scroll.setWidget(inner); self.body.addWidget(self.scroll, 1); self.sections = b
         def section(name):
             l = QLabel(name.upper()); l.setObjectName("section"); b.addWidget(l)
             f, lay = card(); b.addWidget(f); return lay
@@ -739,6 +746,18 @@ class Preferences(GlassDialog):
         s.addWidget(divider())
         self.actions = Toggle(c["actions"]); s.addWidget(setting_row("Click and type when I ask",
             "Only when a prompt asks (“click Save”, “type hi”). Esc stops it.", self.actions))
+        s = section("Tools")
+        self.web = Toggle(c["web"]); s.addWidget(setting_row("Search the web", "Look things up and read pages when Nebula isn't sure or needs current info.", self.web))
+        s.addWidget(divider())
+        self.controls = Toggle(c["controls"]); s.addWidget(setting_row("Read app controls",
+            "See the buttons, menus and fields of the app you're using, so Nebula can find and operate them. Labels only, never field contents.", self.controls))
+        s.addWidget(divider())
+        self.learn = Toggle(c["learn"]); s.addWidget(setting_row("Learn from what works",
+            "Save short how-tos once Nebula figures something out, and reuse them next time. Kept only on this PC.", self.learn))
+        s.addWidget(divider())
+        self.forget_btn = QPushButton("Forget all"); self.forget_btn.setObjectName("ghost"); self.forget_btn.clicked.connect(self.forget_skills)
+        self.skill_row = setting_row("Learned skills", self.skills_note(), self.forget_btn); s.addWidget(self.skill_row)
+        self.forget_btn.setEnabled(skills.count() > 0)
         s = section("Cursor")
         self.skin = QLineEdit(c["cursor_path"]); self.skin.setReadOnly(True); self.skin.setPlaceholderText("Nebula pointer (default)")
         pick = QPushButton("Browse"); pick.clicked.connect(self.pick); reset = QPushButton("Reset"); reset.setObjectName("ghost"); reset.clicked.connect(self.skin.clear)
@@ -771,10 +790,22 @@ class Preferences(GlassDialog):
         self.check_btn = QPushButton("Check now"); self.check_btn.clicked.connect(lambda: app.check_updates(manual=True))
         self.version_row = setting_row(f"Nebula Desk v{__version__}", "Settings and your API key are kept when updating.", self.check_btn); s.addWidget(self.version_row)
         if app.update: self.show_update(app.update)
+        b = self.body; self.fit_height()
         hint = QLabel("Win key search still works as usual · Ctrl+Alt+Space focuses Nebula"); hint.setObjectName("muted"); b.addWidget(hint)
         cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject)
         save = QPushButton("Save"); save.setObjectName("primary"); save.setDefault(True); save.clicked.connect(self.apply)
         b.addLayout(buttons(cancel, save))
+    def fit_height(self):
+        """Show every section when it fits; otherwise scroll within the screen."""
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        room = (scr.availableGeometry().height() if scr else 900) - 170 - SHADOW * 2
+        self.scroll.setFixedHeight(max(240, min(self.sections.sizeHint().height() + 4, room)))
+    @staticmethod
+    def skills_note():
+        n = skills.count(); return f"{n} saved" if n else "None yet"
+    def forget_skills(self):
+        if not question("Forget learned skills?", "Nebula will forget every how-to it has saved on this PC.", "Forget all"): return
+        skills.forget(); self.skill_row.findChildren(QLabel)[1].setText(self.skills_note()); self.forget_btn.setEnabled(False)
     def show_update(self, u):
         self.check_btn.setText(f"Update to v{u.version}"); self.check_btn.setObjectName("primary"); self.check_btn.setStyleSheet(STYLE)
         try: self.check_btn.clicked.disconnect()
@@ -797,7 +828,8 @@ class Preferences(GlassDialog):
             read_skin(self.skin.text(), self.cursor_size.value())
             c.update(screen=self.vision_toggle.isChecked(), ocr=self.ocr.isChecked(), actions=self.actions.isChecked(), cursor_path=self.skin.text(), trail=self.trail.isChecked(),
                      size=self.cursor_size.value(), speed=self.speed.value(), width=self.bar_width.value(),
-                     mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked())
+                     mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
+                     web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked())
             settings.set_key(self.key.text().strip()); settings.startup(c["startup"]); settings.save(c)
         except Exception as e: warning("Settings not saved", str(e)); return
         self.app.cfg.update(c); self.app.key = self.key.text().strip(); self.app.cursor.reload(); self.app.sync_menu(); self.app.layout(); self.accept()
@@ -811,6 +843,7 @@ class Controller(QObject):
         self.busy = False; self.hidden = False; self.capturing = False; self.discover_busy = False; self.dialog = None; self.reply_dialog = None
         self.steps = []; self.total = 0; self.history = []; self.last_reply = ""; self.last_code = ""; self.capture_rect = None; self.capture_dpr = 1.0
         self.prev_fg = None; self.acting = False; self.clicked = False; self.apps = []; self.ticks = 0; self.shell_open = False; self.snipping = False; self.last_fg = 0
+        self.status = ""; self.hovering = False; self.box = None
         self.update = None; self.updating = False; self.notified_version = ""
         try: self.cursor = Cursor(self.cfg)
         except Exception: self.cfg["cursor_path"] = ""; self.cursor = Cursor(self.cfg)
@@ -835,7 +868,7 @@ class Controller(QObject):
         self.tray.show(); self.sync_menu()
         self.fallback_notified = False
         b = self.bridge
-        b.result.connect(self.receive); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
+        b.result.connect(self.receive); b.progress.connect(self.progress); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
         b.apps.connect(self.got_apps); b.acted.connect(self.action_done)
         b.update_found.connect(self.update_found); b.update_progress.connect(self.update_progress); b.update_ready.connect(self.update_ready)
         self.fast = QTimer(self); self.fast.timeout.connect(self.frame); self.fast.start(16)
@@ -969,7 +1002,7 @@ class Controller(QObject):
     def submit(self, prompt):
         if self.busy: return
         if not self.key: self.bar.entry.setText(prompt); self.open_settings(); return
-        self.busy = True; self.bar.busy(True); self.cursor.clear(); self.capture_rect = None; self.stop_action.setEnabled(True)
+        self.box = None; self.busy = True; self.bar.busy(True); self.cursor.clear(); self.capture_rect = None; self.stop_action.setEnabled(True)
         self.allow = bool(self.cfg["actions"] and wants_action(prompt))
         self.target_fg = self.prev_fg
         if self.cfg["screen"]:
@@ -990,21 +1023,30 @@ class Controller(QObject):
         self.capturing = False; self.layout(); self.request(prompt, raw)
     def request(self, prompt, raw):
         self.pending = prompt
+        self.status = "Looking at your screen…" if raw else "Thinking…"; self.hovering = False
         def thinking():
             if not self.busy or self.steps: return
-            self.cursor.set_state("thinking")
-            self.cursor.message("Looking at your screen…" if raw else "Thinking…", persistent=True)
+            self.hovering = True; self.cursor.set_state("thinking")
+            self.cursor.message(self.status, persistent=True)
         self.out(lambda: (self.cursor.set_state("thinking"), self.cursor.go(self.hover_point(), thinking)))
-        key = self.key; hist = tuple(self.history); ocr = self.cfg["ocr"]; allow = self.allow
+        key = self.key; hist = tuple(self.history); ocr = self.cfg["ocr"]; allow = self.allow; c = self.cfg
+        fg = self.target_fg; progress = self.bridge.progress.emit
         def work():
             try:
-                plan, model, note = self.agent.ask(key, prompt, raw, hist, ocr, allow); self.bridge.result.emit(plan, model, note)
+                box = Toolbox(key, fg, web=c["web"], controls=c["controls"], learn=c["learn"], progress=progress)
+                plan, model, note = self.agent.ask(key, prompt, raw, hist, ocr, allow, box); self.box = box; self.bridge.result.emit(plan, model, note)
             except RateLimited as e: self.bridge.limited.emit(e.wait)
             except Exception as e: self.bridge.failed.emit(str(e)[:400])
         threading.Thread(target=work, daemon=True).start()
+    def progress(self, text):
+        """Tool activity while Nebula researches: shown in its thinking bubble."""
+        if not self.busy or self.steps: return
+        self.status = text
+        if self.hovering: self.cursor.message(text, persistent=True)
     def receive(self, plan, model, note):
         if not self.busy: return   # stopped while waiting
         self.cursor.clear(); self.last_reply = "\n\n".join(s.text for s in plan.steps); self.last_code = plan.code; self.steps = list(plan.steps)
+        if plan.sources: self.last_reply += "\n\nSources:\n" + "\n".join("• " + u for u in plan.sources)
         self.total = len(self.steps); self.clicked = False
         self.history = (self.history + [dict(user=self.pending, assistant=self.last_reply[:1200])])[-4:]
         self.tray.setToolTip("Nebula Desk · " + model)
@@ -1013,9 +1055,12 @@ class Controller(QObject):
         self.out(self.play)
     def play(self):
         if not self.busy: return
-        if not self.steps: self.finish(); self.retreat(); return
+        if not self.steps:
+            if self.box: self.box.commit(); self.box = None   # it worked: keep what Nebula learned
+            self.finish(); self.retreat(); return
         s = self.steps.pop(0); n = self.total - len(self.steps)
         point = screen_point(s.point, self.capture_rect) if s.point and self.capture_rect else None
+        if s.physical: point = logical_point(s.physical, self.screens())
         if point is None and not self.cursor.flight and n == 1: point = self.hover_point()
         a = s.action
         badge = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "scroll": "Scroll", "type": "Type",
@@ -1024,6 +1069,9 @@ class Controller(QObject):
         then = (lambda: self.perform(s)) if a else self.play
         self.cursor.set_state("acting" if a else "idle")
         self.cursor.go(point, lambda: self.cursor.message(s.text, then, hold=650 if a else 3000, badge=badge, step=step))
+    @staticmethod
+    def screens():
+        return [(g.x(), g.y(), g.width(), g.height(), sc.devicePixelRatio()) for sc in QGuiApplication.screens() for g in (sc.geometry(),)]
     def perform(self, s):
         """Run one explicitly requested action off the UI thread. Clicks go
         through UI Automation first, so the user can keep moving their mouse."""
@@ -1032,7 +1080,7 @@ class Controller(QObject):
         if windows.escape_down(): self.abort("Stopped. You pressed Esc."); return
         self.acting = True
         if a.kind in POINTER_ACTIONS: self.cursor.pulse()
-        target = physical_point(s.point, self.capture_rect, self.capture_dpr) if s.point and self.capture_rect else None
+        target = s.physical or (physical_point(s.point, self.capture_rect, self.capture_dpr) if s.point and self.capture_rect else None)
         fg = self.target_fg; first_keys = not self.clicked
         if a.kind in POINTER_ACTIONS or a.kind == "launch": self.clicked = True
         def work():
