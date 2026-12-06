@@ -45,6 +45,13 @@ class Usage:
 
 usage=Usage()
 
+def api_error(r):
+    """(code, message, failed_generation) from an OpenAI-style error body."""
+    try: e=r.json().get("error") or {}
+    except Exception: e={}
+    if not isinstance(e,dict): e={"message":str(e)}
+    return str(e.get("code") or e.get("type") or ""), " ".join(str(e.get("message") or "").split())[:200], str(e.get("failed_generation") or "")
+
 def check(r):
     usage.record(r)
     name=active["name"]
@@ -54,4 +61,7 @@ def check(r):
         wait=next((w for w in (parse_wait(h.get(k)) for k in ("retry-after","x-ratelimit-reset-requests","x-ratelimit-reset-tokens")) if w is not None),None)
         raise RateLimited(wait)
     if r.status_code==404: raise RuntimeError(f"{name} doesn't have that model (or the server address is wrong). Check Settings → AI provider.")
+    if r.status_code in (400,422):
+        _,why,_=api_error(r)
+        raise RuntimeError(f"{name} couldn't handle that request" + (f": {why}" if why else ".") + " Try again, or rephrase it.")
     if not r.ok: raise RuntimeError(f"{name} HTTP {r.status_code}. Check model access and limits.")

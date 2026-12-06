@@ -147,3 +147,63 @@ class CursorLook(unittest.TestCase):
             self.assertEqual((c["size"], c["cursor_fill"], c["cursor_style"], c["provider"], c["providers"]), (38, "#8b5cf6", "nebula", "groq", []))
             (Path(d) / "s.json").write_text(json.dumps({"size": 38})); self.assertEqual(settings.load()["size"], 28)   # old default → new smaller arrow
             (Path(d) / "s.json").write_text(json.dumps({"size": 50})); self.assertEqual(settings.load()["size"], 50)
+
+
+def bad(message, code="", failed=""):
+    e = {"message": message, "type": "invalid_request_error"}
+    if code: e["code"] = code
+    if failed: e["failed_generation"] = failed
+    return Resp({"error": e}, 400)
+
+
+class GroqRecovers(unittest.TestCase):
+    """Groq answers 400 when a model writes a malformed tool call or JSON that
+    doesn't validate (often cut off at the output limit). Nebula recovers."""
+    def run_ask(self, replies, toolbox=True, prompt="what's new in windows?"):
+        sent = []
+        def post(url, **kw): sent.append(json.loads(json.dumps(kw["json"]))); return replies.pop(0)
+        box = Toolbox("gsk", None, web=True, controls=False, learn=False) if toolbox else None
+        with mock.patch("nebula.agent.requests.get", return_value=models("openai/gpt-oss-20b", "openai/gpt-oss-120b")), \
+             mock.patch("nebula.agent.requests.post", side_effect=post):
+            plan, model, _ = Agent().ask("gsk", prompt, None, (), False, False, box)
+        return plan, sent
+
+    def test_failed_tool_call_retries_without_tool_calls(self):
+        plan, sent = self.run_ask([bad("Failed to call a function. Please adjust your prompt.", "tool_use_failed", "<|call|>web_search{bad"), reply(FINAL)])
+        self.assertEqual(sent[0]["tool_choice"], "auto"); self.assertEqual(sent[1]["tool_choice"], "none")
+        self.assertEqual(plan.steps[0].text, "Done.")
+
+    def test_answer_inside_failed_generation_is_used(self):
+        plan, sent = self.run_ask([bad("Failed to call a function.", "tool_use_failed", FINAL)])
+        self.assertEqual(len(sent), 1); self.assertEqual(plan.steps[0].text, "Done.")
+
+    def test_tool_calls_despite_none_drop_tools_and_keep_results(self):
+        from test_tools import call
+        replies = [reply(None, [call("web_search", {"query": "windows"})]), bad("Tool call validation failed: tool choice is none, but model called a tool", "tool_use_failed"),
+                   bad("Tool call validation failed: tool choice is none, but model called a tool", "tool_use_failed"), reply(FINAL)]
+        with mock.patch.object(Toolbox, "web_search", return_value="- Windows 12 news\n  https://example.com"):
+            plan, sent = self.run_ask(replies)
+        self.assertEqual(sent[2]["tool_choice"], "none"); self.assertNotIn("tools", sent[3])
+        self.assertFalse(any(m["role"] == "tool" for m in sent[3]["messages"]))
+        self.assertIn("Windows 12 news", sent[3]["messages"][-1]["content"]); self.assertEqual(plan.steps[0].text, "Done.")
+
+    def test_json_that_fails_validation_retries_in_plain_text_with_more_room(self):
+        plan, sent = self.run_ask([bad("Failed to generate JSON. Please adjust your prompt.", "json_validate_failed", '{"steps":[{"text":"Do'), reply("Sure: " + FINAL)], toolbox=False)
+        self.assertIn("response_format", sent[0]); self.assertNotIn("response_format", sent[1])
+        self.assertEqual(sent[1]["max_completion_tokens"], min(4096, 2 * sent[0]["max_completion_tokens"])); self.assertEqual(plan.steps[0].text, "Done.")
+
+    def test_reply_cut_off_at_the_limit_gets_more_room(self):
+        cut = Resp({"choices": [{"finish_reason": "length", "message": {"content": '{"steps":[{"te'}}]})
+        plan, sent = self.run_ask([cut, reply(FINAL)], toolbox=False)
+        self.assertEqual(sent[1]["max_completion_tokens"], min(4096, 2 * sent[0]["max_completion_tokens"]))
+
+    def test_reasoning_models_get_room_to_think(self):
+        _, sent = self.run_ask([reply(FINAL)], toolbox=False)
+        self.assertEqual(sent[0]["max_completion_tokens"], 2500)
+        from nebula.agent import THINKS
+        self.assertFalse(any(THINKS.search(m) for m in ("gpt-4o-mini", "llama-3.3-70b-versatile", "mistral-small-latest")))
+        self.assertTrue(all(THINKS.search(m) for m in ("openai/gpt-oss-20b", "o4-mini", "qwen/qwen3-32b")))
+
+    def test_gives_up_with_the_providers_reason(self):
+        with self.assertRaisesRegex(RuntimeError, "Groq couldn't handle that request: Please reduce the length of the messages"):
+            self.run_ask([bad("Please reduce the length of the messages or completion.")] * 6, toolbox=False)
