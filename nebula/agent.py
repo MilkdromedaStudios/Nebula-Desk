@@ -3,7 +3,7 @@ skills) and local OCR. Never executes generated code."""
 import base64, io, json, time
 import requests
 from PIL import Image
-from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM
+from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM, today_context
 from .groq import BASE, RateLimited, check
 from . import skills
 
@@ -12,6 +12,7 @@ MAX_CALLS = 3           # tool calls run per turn
 SYSTEM = """You are Nebula Desk, a friendly desktop guide with its own on-screen cursor. Your final answer is JSON only:
 {"steps":[{"text":"short helpful sentence","element_id":null,"target_id":null,"x":null,"y":null,"action":null,"value":null}],"code":"","language":"","sources":[]}
 Rules:
+- "today" in the request is the real current date. Your training data is older than that, so never assume an earlier year. For anything that may have changed since your training (latest versions, "best" or top-ranked things, benchmarks, news, prices, who holds a role, release dates), use web_search when it is offered; otherwise say your information may be out of date.
 - Up to six steps; keep each text under 200 characters, plain and concrete.
 - Pointing: prefer element_id (like "e12") from inspect_app; else an OCR target_id; else x/y in 0..1000 relative to the screenshot. Use null when there is no target.
 - Actions: only when the request says actions_allowed=true. Otherwise action must be null and you only point and explain. Never act on your own initiative, never "helpfully" do extra steps, and never claim you did something you did not.
@@ -58,6 +59,19 @@ class Agent:
         except RateLimited: raise
         except Exception: return True
 
+    STT_MODELS = ("whisper-large-v3-turbo", "whisper-large-v3")
+    def transcribe(self, key, wav, language=None):
+        """Speech -> text with Groq Whisper."""
+        ids = self.models(key)
+        model = next((m for m in self.STT_MODELS if m in ids), None)
+        if not model: raise RuntimeError("No speech-to-text model is available on your Groq account.")
+        data = dict(model=model, response_format="json", temperature="0", prompt="Nebula Desk, Windows, Groq.")
+        if language: data["language"] = language
+        r = requests.post(BASE + "/audio/transcriptions", headers={"Authorization": "Bearer " + key}, timeout=(10, 60),
+                          data=data, files={"file": ("speech.wav", wav, "audio/wav")})
+        check(r)
+        return " ".join(str(r.json().get("text", "")).split())
+
     def ask(self, key, prompt, raw, history, ocr_enabled, allow_actions=False, toolbox=None):
         headers = {"Authorization": "Bearer " + key}
         available = self.models(key)
@@ -85,7 +99,7 @@ class Agent:
         if toolbox and toolbox.learn:
             try: learned = skills.recall(prompt, toolbox.app)
             except Exception: learned = []
-        ctx = dict(request=prompt, actions_allowed=bool(allow_actions), screenshot=image is not None, previous_turns=list(history)[-4:],
+        ctx = dict(today=today_context(), request=prompt, actions_allowed=bool(allow_actions), screenshot=image is not None, previous_turns=list(history)[-4:],
                    ocr_observations=boxes, tools=tools)
         if toolbox and toolbox.app: ctx["app"] = dict(name=toolbox.app, title=toolbox.title[:120])
         if learned: ctx["learned_skills"] = learned

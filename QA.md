@@ -52,3 +52,15 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Ask "where's the Save button?" in Notepad. Nebula uses the screen.
 - Follow-up: after a screen question, ask "and what does the other one do?". The router sees the previous turn and still looks.
 - Long pasted code ("explain this code:" followed by several lines) is answered without a screenshot.
+
+## v0.7 checks
+
+- Mic button: it shows at the right of the adopted search bar, but not in the icon-only compact bar. Its hover state, and the lit and level-pulsing state while you talk, look right in both dark and light taskbars.
+- Voice: click the mic and say "open notepad", then pause. The bar shows "Listening…", then "Transcribing…", and Notepad opens. Say "what's the best coding agent by benchmark?": it goes to Nebula, with no screenshot if Screen vision is on.
+- Ctrl+Alt+V works from any app. Pressing it again finishes early, and Esc cancels with nothing sent.
+- Silence: click the mic and say nothing. After about 7 seconds, Nebula says it didn't hear anything, and no transcription request is made.
+- Microphone blocked: turn off Settings → Privacy & security → Microphone → Let desktop apps access your microphone. Nebula shows a clear message, not a crash.
+- No microphone, or the microphone in use by another app: a clear message appears.
+- "Send when I stop talking" off: the words stay in the bar, focused, for editing.
+- Language: set it to Español and speak Spanish. The transcript is accurate.
+- Date: ask "what year is it?" and "what's the latest version of Python?". Nebula says 2026 and, with web search on, searches for the current version.

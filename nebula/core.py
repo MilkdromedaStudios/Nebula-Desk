@@ -543,3 +543,57 @@ def parse_route(raw):
     try: v=extract_json(raw).get("screen")
     except (ValueError,AttributeError): return True
     return v if isinstance(v,bool) else True
+
+# ------------------------------------------------------------------ voice ---
+
+def pcm_rms(chunk):
+    """Loudness of 16-bit little-endian mono PCM."""
+    n=len(chunk)//2
+    if not n: return 0.0
+    s=struct.unpack("<%dh"%n,chunk[:n*2])
+    return math.sqrt(sum(v*v for v in s)/n)
+
+def wav_bytes(pcm,rate=16000,channels=1):
+    import io, wave
+    out=io.BytesIO()
+    with wave.open(out,"wb") as w:
+        w.setnchannels(channels); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
+    return out.getvalue()
+
+class VoiceGate:
+    """Decides when the user has started and finished speaking.
+    feed(rms, seconds) -> 'waiting' | 'speaking' | 'done' | 'silent'
+    'silent' means nobody spoke before the timeout."""
+    def __init__(self,calibrate=.3,start=.15,end=1.2,no_speech=7.0,limit=30.0,floor_min=180.0):
+        self.calibrate,self.start_after,self.end_after=calibrate,start,end
+        self.no_speech,self.limit,self.floor_min=no_speech,limit,floor_min
+        self.t=0.0; self.floor=None; self.samples=[]; self.loud=0.0; self.quiet=0.0; self.spoke=False; self.state="waiting"
+    @property
+    def threshold(self): return max(self.floor_min*2.5,(self.floor or self.floor_min)*3.0)
+    def level(self,rms):
+        """0..1 for the UI meter."""
+        return max(0.0,min(1.0,(rms-(self.floor or 0))/max(1.0,self.threshold*4)))
+    def feed(self,rms,dt):
+        if self.state in ("done","silent"): return self.state
+        self.t+=dt
+        if self.t<=self.calibrate:
+            self.samples.append(rms); self.floor=max(self.floor_min,sorted(self.samples)[len(self.samples)//2]); return self.state
+        loud=rms>=self.threshold
+        if not self.spoke:
+            self.loud=self.loud+dt if loud else 0.0
+            if self.loud>=self.start_after: self.spoke=True; self.state="speaking"
+            elif self.t>=self.no_speech: self.state="silent"
+        else:
+            self.quiet=0.0 if rms>=self.threshold*.6 else self.quiet+dt
+            if self.quiet>=self.end_after: self.state="done"
+        if self.t>=self.limit: self.state="done" if self.spoke else "silent"
+        return self.state
+
+# ------------------------------------------------------------- today/date ---
+
+def today_context(now=None):
+    """What the model needs so it doesn't assume its training year."""
+    import datetime as dt, time as _t
+    now=now or dt.datetime.now().astimezone()
+    tz=now.tzname() or (_t.tzname[0] if _t.tzname else "")
+    return dict(date=f"{now:%A} {now.day} {now:%B %Y}",time=f"{now:%H:%M}",timezone=tz,year=now.year)

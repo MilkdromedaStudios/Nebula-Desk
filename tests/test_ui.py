@@ -111,6 +111,14 @@ class UITests(unittest.TestCase):
         with mock.patch("nebula.ui.windows.capture_overlay",return_value=False), mock.patch("nebula.ui.windows.shell_search_active",return_value=False):
             self.assertFalse(Controller.check_shell(c))
         c.bar.close(); c.bar.popup.close()
+    def test_mic_in_bar(self):
+        b=self.bar(); b.setGeometry(100,500,280,36); b.show()
+        self.assertTrue(b.mic.isVisible()); self.assertGreater(b.mic.x(),200)
+        b.set_listening("listening",.7); self.assertIn("Listening",b.entry.placeholderText()); self.assertEqual(b.mic.state,"listening")
+        b.set_listening("transcribing"); self.assertIn("Transcribing",b.entry.placeholderText())
+        b.set_listening(""); self.assertIn("Search or ask",b.entry.placeholderText())
+        b.cfg["voice"]=False; b.place_mic(); self.assertFalse(b.mic.isVisible())
+        b.popup.close(); b.close()
     def test_toggle(self):
         t=Toggle(False); QTest.mouseClick(t,Qt.MouseButton.LeftButton); self.assertTrue(t.isChecked())
     def test_icon_sizes(self):

@@ -170,3 +170,43 @@ class ScreenRouting(unittest.TestCase):
         with mock.patch("nebula.agent.requests.get", return_value=MODELS) as g:
             a.models("k"); a.models("k"); self.assertEqual(g.call_count, 1)
             a.models("other"); self.assertEqual(g.call_count, 2)
+
+class Voice(unittest.TestCase):
+    def tone(self, amp, ms=100):
+        import math, struct
+        n = 16 * ms; return struct.pack("<%dh" % n, *(int(amp * math.sin(i / 3)) for i in range(n)))
+    def test_gate_hears_speech_then_pause(self):
+        g = VoiceGate(); states = [g.feed(pcm_rms(self.tone(a)), .1) for a in [80] * 4 + [6000] * 15 + [90] * 14]
+        self.assertTrue(g.spoke); self.assertEqual(states[-1], "done"); self.assertIn("speaking", states)
+        self.assertNotIn("done", states[:19 + 10])   # a short breath doesn't end it
+    def test_gate_silence_and_limit(self):
+        g = VoiceGate(); self.assertEqual([g.feed(120, .1) for _ in range(80)][-1], "silent"); self.assertFalse(g.spoke)
+        g = VoiceGate(limit=5); self.assertEqual([g.feed(r, .1) for r in [100] * 4 + [5000] * 60][-1], "done")
+        self.assertTrue(0 <= g.level(99999) <= 1 and g.level(0) == 0)
+    def test_wav(self):
+        import io, wave
+        w = wave.open(io.BytesIO(wav_bytes(self.tone(1000, 500))))
+        self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()), (16000, 1, 2, 8000))
+    def test_transcribe(self):
+        a = Agent(); models = Resp({"data": [{"id": "whisper-large-v3"}, {"id": "whisper-large-v3-turbo"}]})
+        with mock.patch("nebula.agent.requests.get", return_value=models), \
+             mock.patch("nebula.agent.requests.post", return_value=Resp({"text": "  open   notepad "})) as post:
+            self.assertEqual(a.transcribe("k", b"RIFF", "en"), "open notepad")
+        kw = post.call_args.kwargs; self.assertTrue(post.call_args.args[0].endswith("/audio/transcriptions"))
+        self.assertEqual(kw["data"]["model"], "whisper-large-v3-turbo"); self.assertEqual(kw["data"]["language"], "en")
+        self.assertEqual(kw["files"]["file"][0], "speech.wav")
+        b = Agent()
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), self.assertRaises(RuntimeError): b.transcribe("k", b"RIFF")
+
+class Today(unittest.TestCase):
+    def test_context(self):
+        import datetime as dt
+        c = today_context(dt.datetime(2026, 12, 6, 15, 4, tzinfo=dt.timezone.utc))
+        self.assertEqual(c["date"], "Sunday 6 December 2026"); self.assertEqual(c["year"], 2026); self.assertEqual(c["time"], "15:04")
+    def test_every_request_knows_the_date(self):
+        import datetime as dt
+        with mock.patch("nebula.agent.requests.get", return_value=MODELS), mock.patch("nebula.agent.requests.post", return_value=reply(FINAL)) as post:
+            Agent().ask("k", "what is the latest windows version?", None, (), False)
+        sent = post.call_args.kwargs["json"]["messages"]
+        self.assertEqual(json.loads(sent[1]["content"])["today"]["year"], dt.datetime.now().year)
+        self.assertIn("never assume an earlier year", sent[0]["content"])

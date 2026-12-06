@@ -130,10 +130,12 @@ def foreground():
 def activate(hwnd):
     if WIN and hwnd and u.IsWindow(hwnd): u.SetForegroundWindow(hwnd); time.sleep(.12)
 
-def register(hwnd):
-    return bool(u.RegisterHotKey(int(hwnd),0x4E42,0x0002|0x0004|0x4000,0x20))
-def unregister(hwnd):
-    u.UnregisterHotKey(int(hwnd),0x4E42)
+HOTKEY_ASK,HOTKEY_VOICE=0x4E42,0x4E43
+def register(hwnd,ident=HOTKEY_ASK,vk=0x20):
+    """Ctrl+Alt+<vk>, no auto-repeat. Space = ask, V = voice."""
+    return bool(u.RegisterHotKey(int(hwnd),ident,0x0002|0x0004|0x4000,vk))
+def unregister(hwnd,ident=HOTKEY_ASK):
+    u.UnregisterHotKey(int(hwnd),ident)
 
 # ------------------------------------------------------------- appearance ---
 
@@ -352,3 +354,50 @@ def ui_elements(hwnd,limit=120,budget=2.5):
                                 center=((r.left+r.right)//2,(r.top+r.bottom)//2)))
             except Exception: continue
     return out
+
+# -------------------------------------------------------------- microphone ---
+
+class _WAVEFORMATEX(C.Structure):
+    _fields_=[("wFormatTag",W.WORD),("nChannels",W.WORD),("nSamplesPerSec",W.DWORD),("nAvgBytesPerSec",W.DWORD),
+              ("nBlockAlign",W.WORD),("wBitsPerSample",W.WORD),("cbSize",W.WORD)]
+class _WAVEHDR(C.Structure):
+    _fields_=[("lpData",C.c_void_p),("dwBufferLength",W.DWORD),("dwBytesRecorded",W.DWORD),("dwUser",C.c_size_t),
+              ("dwFlags",W.DWORD),("dwLoops",W.DWORD),("lpNext",C.c_void_p),("reserved",C.c_size_t)]
+
+MIC_ERRORS={2:"No microphone was found.",4:"The microphone is in use by another app.",
+            6:"Windows didn't let Nebula use the microphone. Check Settings → Privacy & security → Microphone."}
+
+class Microphone:
+    """Default microphone as 16 kHz mono 16-bit PCM through winmm, polled in
+    100 ms chunks. Records only between start() and stop()."""
+    RATE=16000; CHUNK=3200; BUFFERS=8
+    def __init__(self):
+        if not WIN: raise RuntimeError("Voice input needs Windows.")
+        self.wm=C.WinDLL("winmm"); self.h=W.HANDLE(); self.hdrs=[]; self.bufs=[]; self.next=0; self.open=False
+    def _ok(self,code,what):
+        if code: raise RuntimeError(MIC_ERRORS.get(code,f"The microphone failed ({what}, error {code})."))
+    def start(self):
+        f=_WAVEFORMATEX(1,1,self.RATE,self.RATE*2,2,16,0); wm=self.wm; size=C.sizeof(_WAVEHDR)
+        self._ok(wm.waveInOpen(C.byref(self.h),W.UINT(0xFFFFFFFF),C.byref(f),C.c_size_t(0),C.c_size_t(0),W.DWORD(0)),"open")
+        self.open=True
+        for _ in range(self.BUFFERS):
+            b=C.create_string_buffer(self.CHUNK); h=_WAVEHDR(C.cast(b,C.c_void_p),self.CHUNK,0,0,0,0,None,0)
+            self._ok(wm.waveInPrepareHeader(self.h,C.byref(h),size),"prepare"); self._ok(wm.waveInAddBuffer(self.h,C.byref(h),size),"queue")
+            self.bufs.append(b); self.hdrs.append(h)
+        self._ok(wm.waveInStart(self.h),"start")
+    def read(self):
+        """Completed chunks since the last call, in order."""
+        out=[]; size=C.sizeof(_WAVEHDR)
+        for _ in range(self.BUFFERS):
+            h=self.hdrs[self.next]
+            if not h.dwFlags & 1: break      # WHDR_DONE
+            out.append(C.string_at(h.lpData,h.dwBytesRecorded)); h.dwFlags&=~1; h.dwBytesRecorded=0
+            self.wm.waveInAddBuffer(self.h,C.byref(h),size); self.next=(self.next+1)%self.BUFFERS
+        return out
+    def stop(self):
+        if not self.open: return
+        self.open=False; size=C.sizeof(_WAVEHDR)
+        try:
+            self.wm.waveInReset(self.h)
+            for h in self.hdrs: self.wm.waveInUnprepareHeader(self.h,C.byref(h),size)
+        finally: self.wm.waveInClose(self.h)
