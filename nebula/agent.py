@@ -5,12 +5,26 @@ import base64, io, json, re, time
 import requests
 from PIL import Image
 from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_route, ROUTER_MODELS, ROUTER_SYSTEM, today_context
-from .groq import RateLimited, check
+from .groq import RateLimited, check, api_error
 from .providers import suggest, as_api
 from . import skills
 
 MAX_TOOL_ROUNDS = 3     # model turns that may call tools before it must answer
 MAX_CALLS = 2           # tool calls run per turn
+THINKS = re.compile(r"gpt-oss|qwen3|deepseek-r|reason|think|\bo\d", re.I)   # models that reason inside the output budget
+
+
+def flatten(messages):
+    """Fold tool calls and their results into plain text, so the conversation
+    can continue without tools."""
+    out = [messages[0], dict(messages[1])]; notes = []
+    for m in messages[2:]:
+        if m.get("role") == "tool": notes.append(f"Tool result:\n{m.get('content', '')}")
+        elif m.get("role") == "assistant" and m.get("tool_calls"):
+            notes += [f"You called {c['function'].get('name')}({c['function'].get('arguments')})" for c in m["tool_calls"]]
+        else: out.append(m)
+    if notes: out.append(dict(role="user", content="\n\n".join(notes)[:8000] + "\n\nNow reply with only the final JSON object described in the instructions."))
+    return out
 CODEY = re.compile(r"\b(code|script|function|program|regex|sql|html|css|python|javascript|powershell|bash|class|snippet)\b", re.I)
 SYSTEM = """You are Nebula Desk, a friendly desktop guide with its own on-screen cursor. Your final answer is JSON only:
 {"steps":[{"text":"short helpful sentence","element_id":null,"target_id":null,"x":null,"y":null,"action":null,"value":null}],"code":"","language":"","sources":[]}
@@ -74,7 +88,7 @@ class Agent:
             if not model: return True
             turns = [dict(user=str(h.get("user", ""))[:200], assistant=str(h.get("assistant", ""))[:200]) for h in list(history)[-2:] if isinstance(h, dict)]
             payload = dict(model=model, temperature=0, messages=[dict(role="system", content=ROUTER_SYSTEM),
-                           dict(role="user", content=json.dumps(dict(request=prompt[:1000], previous_turns=turns), ensure_ascii=False))], **self.limit(api, 400))
+                           dict(role="user", content=json.dumps(dict(request=prompt[:1000], previous_turns=turns), ensure_ascii=False))], **self.limit(api, 800))
             if "gpt-oss" in model: payload["reasoning_effort"] = "low"
             if (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
             r = requests.post(api.base + "/chat/completions", headers=api.headers(), timeout=(5, 15), json=payload)
@@ -136,14 +150,29 @@ class Agent:
         messages = [dict(role="system", content=SYSTEM), dict(role="user", content=content)]
         specs = toolbox.specs() if toolbox else []
         if (api.base, model) in self.no_tools: specs = []
-        rounds = 0; repaired = False; text_model = model
-        budget = 4096 if CODEY.search(prompt) else 1500   # reserved output counts against tokens-per-minute
-        for _ in range(MAX_TOOL_ROUNDS + 3):
+        rounds = 0; repaired = False; text_model = model; recoveries = 0; json_ok = True
+        # Reserved output counts against tokens-per-minute, but reasoning
+        # models think inside this budget too: too little truncates the answer.
+        budget = 4096 if CODEY.search(prompt) else 2500 if THINKS.search(model) else 1500
+        for _ in range(MAX_TOOL_ROUNDS + 6):
             payload = dict(model=model, messages=messages, temperature=.35, **self.limit(api, budget))
             if "gpt-oss" in model: payload["reasoning_effort"] = "low"
             if specs: payload.update(tools=specs, tool_choice="auto" if rounds < MAX_TOOL_ROUNDS else "none")
-            elif (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
+            elif json_ok and (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
             r = requests.post(api.base + "/chat/completions", headers=headers, json=payload, timeout=(10, 90))
+            if r.status_code in (400, 422) and recoveries < 4:
+                # The model's output was rejected (a malformed tool call, or JSON
+                # cut short): use what it wrote if that's already an answer,
+                # otherwise retry without the part that failed.
+                recoveries += 1; code, why, failed = api_error(r); low = (code + " " + why).lower()
+                if failed:
+                    try: return allowed_actions(parse_plan(failed, boxes, image is not None, toolbox.elements if toolbox else None), allow_actions), model, note
+                    except ValueError: pass
+                if specs and ("tool" in low or "function" in low):
+                    if rounds < MAX_TOOL_ROUNDS: rounds = MAX_TOOL_ROUNDS; continue      # answer now, no more tool calls
+                    messages = flatten(messages); specs = []; continue               # still calling tools: drop them entirely
+                if "json" in low or "response_format" in payload and api.groq:
+                    json_ok = False; budget = min(4096, budget * 2); continue          # let it answer in plain text, with more room
             if r.status_code in (400, 422) and not api.groq:
                 # Some models can't take images, tools or JSON mode: drop the
                 # newest feature the request used and remember it, then retry.
@@ -167,12 +196,14 @@ class Agent:
                     messages.append(dict(role="tool", tool_call_id=c.get("id", ""), content=str(result)[:3500]))
                 continue
             reply = msg.get("content") or ""
+            truncated = r.json()["choices"][0].get("finish_reason") == "length"
             try:
                 plan = parse_plan(reply, boxes, image is not None, toolbox.elements if toolbox else None)
                 return allowed_actions(plan, allow_actions), model, note
             except ValueError:
                 if repaired: break
                 repaired = True; rounds = MAX_TOOL_ROUNDS
+                if truncated: budget = min(4096, budget * 2)
                 messages += [dict(role="assistant", content=reply[:4000]),
                              dict(role="user", content="Reply now with only the final JSON object described in the instructions.")]
         raise RuntimeError("Nebula couldn't put together an answer. Try asking again.")

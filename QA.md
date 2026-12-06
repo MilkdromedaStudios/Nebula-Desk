@@ -93,3 +93,7 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - A text-only model with screen vision on: the first request retries without the screenshot and still answers.
 - Voice input with DeepSeek active and a Groq key saved: transcription still works. With no Groq or OpenAI key, the mic explains why.
 - Cursor: the new arrow is small and sharp at 100%, 150% and 200% scaling. Each style looks right on light and dark windows. Custom colors: pick both colors, and the preview, the arrow and its trail use them. Users upgrading from the old default size move to 28 px; custom sizes are kept.
+
+## v0.10.1 checks
+
+- On Groq, ask ten mixed questions, some needing web search ("what's the newest Windows build?") and some long ("explain how to set up a VPN on Windows step by step"). None should end in "HTTP 400". A rare failure now shows Groq's own reason.

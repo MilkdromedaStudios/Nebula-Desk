@@ -216,7 +216,7 @@ class Savings(unittest.TestCase):
         with mock.patch("nebula.agent.requests.get", return_value=MODELS), mock.patch("nebula.agent.requests.post", return_value=reply(FINAL)) as post:
             Agent().ask("k", "what's the capital of france", None, [dict(user="x" * 900, assistant="y" * 900)] * 5, False)
             sent = post.call_args.kwargs["json"]
-            self.assertEqual(sent["reasoning_effort"], "low"); self.assertEqual(sent["max_completion_tokens"], 1500)
+            self.assertEqual(sent["reasoning_effort"], "low"); self.assertEqual(sent["max_completion_tokens"], 2500)   # gpt-oss reasons inside this budget
             turns = json.loads(sent["messages"][1]["content"])["previous_turns"]
             self.assertEqual(len(turns), 3); self.assertLessEqual(len(turns[0]["assistant"]), 400)
             Agent().ask("k", "write a python script that renames files", None, (), False)
