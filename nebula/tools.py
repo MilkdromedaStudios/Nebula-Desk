@@ -32,7 +32,7 @@ class Toolbox:
     def __init__(self, api, hwnd=None, web=True, controls=True, learn=True, progress=None):
         from .providers import as_api
         self.api = as_api(api); self.hwnd = hwnd; self.web = web; self.controls = controls and bool(hwnd); self.learn = learn
-        self.progress = progress or (lambda text: None); self.models = set(); self.elements = {}; self.used = []; self.lessons = []
+        self.progress = progress or (lambda text: None); self.models = set(); self.elements = {}; self.rects = {}; self.used = []; self.lessons = []
         self.app, self.title = windows.window_info(hwnd) if hwnd else ("", "")
 
     def names(self):
@@ -119,6 +119,7 @@ class Toolbox:
         self.progress(f"Looking at {self.app or 'the app'}’s controls…")
         els = windows.ui_elements(self.hwnd, limit=80)
         self.elements = {str(e["id"]): e["center"] for e in els}
+        self.rects = {str(e["id"]): tuple(e["rect"]) for e in els if e.get("rect")}
         head = f"App: {self.app} — {self.title[:120]}\n"
         return head + (element_lines(els) if els else "No operable controls were found; this app may not expose UI Automation.")
 

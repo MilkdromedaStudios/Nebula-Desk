@@ -351,7 +351,7 @@ def ui_elements(hwnd,limit=120,budget=2.5):
                         if sp and sp.IsSelected: state.append("selected")
                     except Exception: pass
                 out.append(dict(id=len(out)+1,type=kind,name=name,state=",".join(state),
-                                center=((r.left+r.right)//2,(r.top+r.bottom)//2)))
+                                center=((r.left+r.right)//2,(r.top+r.bottom)//2),rect=(r.left,r.top,r.right,r.bottom)))
             except Exception: continue
     return out
 
