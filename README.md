@@ -3,11 +3,13 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.12.0 · Windows 10/11 x64
+Milkdromeda Studios · v0.12.1 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop buddy. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screens when you allow it, and points the way: it walks you through tasks one step at a time, draws on your screen, and can click and type for you, but only when you ask. Hold a key to talk to it or to dictate into any app. It remembers what you tell it, reminds you, and runs background agents that research, write and organize while you keep working.
 
 **What's new in 0.12:** step-by-step walkthroughs that wait for you · drawing on screen · every monitor · autopilot until it's done · hold-to-talk and dictation · memory · reminders, notes and routines · background agents · email, calendar and Notion drafts · a hub for all of it · a companion that follows your cursor.
+
+**0.12.1:** finds what you name on screen, icons included ("circle the play button") · answers with Groq's larger model by default · every build is checked with Microsoft Defender before release.
 
 <p align="center"><img src="docs/preview-search.png" width="640" alt="Smart search bar"></p>
 
@@ -18,7 +20,15 @@ Download the latest version from [GitHub Releases](https://github.com/Milkdromed
 - `NebulaDesk-Setup-x64.exe` installs for the current user only, with an optional desktop shortcut and an option to start when you sign in.
 - `NebulaDesk-Portable-x64.zip`: extract it and run `NebulaDesk.exe`.
 
-The installer is unsigned, so SmartScreen may warn you. `SHA256SUMS.txt` lists the checksums.
+### If Windows or your browser warns you
+
+Nebula Desk isn't code-signed yet, so Windows doesn't know who published it:
+
+- **"Windows protected your PC"** (SmartScreen): choose **More info**, then **Run anyway**.
+- **Your browser says the download may be harmful:** open its downloads list and choose **Keep**.
+- **An antivirus calls it a virus:** that's a false positive. Every release is built in the open by GitHub Actions from this repository and is scanned with Microsoft Defender before it's published, including a real install with real-time protection on. In Windows Security, go to Protection history and choose **Allow** (or restore it from your antivirus's quarantine). Please also [open an issue](https://github.com/MilkdromedaStudios/Nebula-Desk/issues) saying which antivirus and what it said.
+
+`SHA256SUMS.txt` lists the checksum of each download.
 
 ## Quick start
 
@@ -82,6 +92,16 @@ Ask "walk me through turning on dark mode" or "show me how to add a printer", an
 ## Draws on your screen
 
 While it explains, Nebula can draw like a teacher with a pen: a loop around a button, a box around a section, an arrow pointing the way, an underline, or a marker highlight, with a short label. Drawings are sketched in, see-through to your clicks, never captured in Nebula's own screenshots, and fade when the step ends. Ask "circle the setting I need" or "highlight where the error is", or let Nebula draw when a target is small. Turn it off in Settings → Assistant → **Draw on my screen**.
+
+## Finds what you name
+
+Ask "circle the play button", "where's the settings icon?", "highlight the search box" or "draw an arrow to Subscribe" and Nebula finds it and draws around it:
+
+1. **The app's own controls first.** Nebula reads the names of the controls in the app you're using through Windows UI Automation, deep inside web pages too, so a video player's ▶ button is found by its name ("Play (k)"). It knows what apps call their icons: a gear might be named *Preferences*, a ✕ *Close*, ⋮ *More options*. When one control clearly fits, Nebula shows it instantly, with no request to your AI provider.
+2. **Then by looking.** If no control fits, for example in a game, Nebula asks the vision model just where that one thing is, then takes a second, zoomed-in look to pin it down. That's two small requests.
+3. **Otherwise it explains.** If it still can't find it, Nebula answers normally with the app's controls in hand, and tells you what it sees and where the thing usually is.
+
+Finding something always looks at your screen, even with no screen words in the request. "Click the play button" also reads the controls first, so it clicks the right one.
 
 ## Every monitor
 
@@ -158,6 +178,7 @@ Nebula keeps the number of Groq requests and tokens per answer low:
 - **Less to send.** The screenshot is 1280 px instead of 1920 px, which roughly halves its cost. Search results, pages, app control lists, OCR text and earlier turns are all trimmed. Nebula is told each tool call costs you, and makes at most 2 calls per round and 3 rounds.
 - **Less reserved.** gpt-oss models run with low reasoning effort. Each answer reserves 1,500 output tokens, or 4,096 when you ask for code, instead of 4,096 every time. Groq counts reserved tokens against your per-minute limit.
 - **Earlier changes still apply.** The screen is only looked at when it's needed, the model list is cached, and voice replies never touch Groq.
+- **Finding things for free.** When the app's controls name what you asked for, Nebula shows it without any request. Finding by looking costs one or two small requests.
 - **Only the instructions it needs.** Instructions for drawing, walkthroughs, autopilot, apps, memory and spoken replies are added to a request only when that request uses them. Memory, reminders, routines and starting agents are handled on this PC with no request at all.
 - **A heads-up before you run out.** When your provider reports that today's requests are nearly used up, Nebula tells you once a day (Settings → Memory and agents → **Usage heads-up**).
 
@@ -167,7 +188,7 @@ Every request includes today's date and time. Nebula knows it's 2026, not the ye
 
 ## Screen vision, only when it's needed
 
-With Screen vision on, Nebula first decides whether the request needs the screen, before taking any screenshot. Greetings are answered locally with no provider, web, OCR or app-control calls. General questions do not include the active app's title or screenshot. A small, fast model (gpt-oss-20b) then decides whether your request is actually about what's on screen. A question like "What is the best coding agent by benchmark?" is answered without the screenshot: no OCR runs, no image is uploaded, and the faster text model answers. "What's this error?" or "where's the Save button?" uses the screenshot as before. Obvious references to the screen ("on my screen", "this window", "click here") skip the check. If the check fails, Nebula answers without capturing. Web tools are offered only when a lookup or current information is relevant, never just because the screen contains text.
+With Screen vision on, Nebula first decides whether the request needs the screen, before taking any screenshot. Greetings are answered locally with no provider, web, OCR or app-control calls. General questions do not include the active app's title or screenshot. A small, fast model (gpt-oss-20b) then decides whether your request is actually about what's on screen. A question like "What is the best coding agent by benchmark?" is answered without the screenshot: no OCR runs, no image is uploaded, and the faster text model answers. "What's this error?" or "where's the Save button?" uses the screenshot as before. Obvious references to the screen ("on my screen", "this window", "click here") and requests to find or draw on something ("circle the play button") skip the check. If the check fails, Nebula answers without capturing. Web tools are offered only when a lookup or current information is relevant, never just because the screen contains text.
 
 ## Tools: web search, app controls and learning
 
@@ -185,6 +206,7 @@ Nebula uses Groq by default, because its free plan is enough for everyday use. Y
 
 - **Presets:** Groq, OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Mistral, DeepSeek, xAI Grok, Cerebras, Together AI, plus Ollama and LM Studio running on your own PC. Pick one, paste its key (each preset links to where you get one) and you're done. *Automatic* picks a sensible model from your account. Press **Load** to choose a specific one.
 - **Custom:** press **＋** to add any OpenAI-compatible API: give it a name, its address (usually ending in `/v1`), an optional key and a model. Addresses must use `https://`, except servers on this PC or your local network, so a key is never sent unencrypted over the internet.
+- **Models on Groq:** answers use `openai/gpt-oss-120b` (it knows far more than the 20b model and has the same free-plan limits), with `gpt-oss-20b` as the fallback and for quick checks.
 - **Screen model:** when Nebula looks at your screen, it uses the same model, a separate vision model you pick, or *None (text only)*. With *None*, it reads the screen with on-device text detection instead. If a model turns out not to accept screenshots, tools or JSON mode, Nebula notices, retries without them and remembers.
 - **Voice input** needs a provider that can transcribe speech (Groq or OpenAI). With another provider active, Nebula uses your saved Groq or OpenAI key just for transcription.
 - Web search uses DuckDuckGo and Wikipedia with every provider. Groq's built-in browser search is only available with Groq.
@@ -212,7 +234,7 @@ There's no main window, console or taskbar button. The cursor and drawings are c
 To publish a release, bump `__version__` in `nebula/__init__.py` and merge the change to `main`. The Release workflow then tests, packages and publishes `v<version>`, creating the tag. Versions that are already released are skipped.
 
 
-Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe` with the Nebula icon. After a brand change, regenerate the icon with `python tools/make_icon.py`. Keep the whole output directory. The EXE uses windowed mode.
+Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe` with the Nebula icon. It compiles PyInstaller's bootloader for Nebula when Visual Studio's C++ build tools are installed: the stock bootloader is shared with countless other programs and is often flagged by antivirus. The exe carries its name, publisher and version, and isn't UPX-packed. Releases also run `tools/defender_check.ps1`, which scans the build and does a real install with Microsoft Defender's real-time protection on, and won't publish if anything is flagged. To check an existing release, run the Windows build workflow by hand with its tag. After a brand change, regenerate the icon with `python tools/make_icon.py`. Keep the whole output directory. The EXE uses windowed mode.
 
 ## Windows Insider compatibility
 

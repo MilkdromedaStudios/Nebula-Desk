@@ -335,7 +335,7 @@ def window_info(hwnd):
     buf=C.create_unicode_buffer(300); u.GetWindowTextW(W.HWND(hwnd),buf,300)
     return _exe(W.HWND(hwnd))[0].removesuffix(".exe"),buf.value
 
-def ui_elements(hwnd,limit=120,budget=2.5):
+def ui_elements(hwnd,limit=120,budget=2.5,max_depth=14):
     """Operable controls of an app window via UI Automation: names, types and
     physical bounds. Reads labels only, never field contents or passwords."""
     if not WIN or not hwnd: return []
@@ -344,7 +344,7 @@ def ui_elements(hwnd,limit=120,budget=2.5):
     with auto.UIAutomationInitializerInThread():
         root=auto.ControlFromHandle(hwnd)
         if root is None: return []
-        for c,_ in auto.WalkControl(root,includeTop=False,maxDepth=14):
+        for c,_ in auto.WalkControl(root,includeTop=False,maxDepth=max_depth):
             if len(out)>=limit or time.monotonic()-t0>budget: break
             try:
                 kind=INTERACTIVE.get(c.ControlTypeName)
@@ -364,6 +364,66 @@ def ui_elements(hwnd,limit=120,budget=2.5):
                 out.append(dict(id=len(out)+1,type=kind,name=name,state=",".join(state),
                                 center=((r.left+r.right)//2,(r.top+r.bottom)//2),rect=(r.left,r.top,r.right,r.bottom)))
             except Exception: continue
+    return out
+
+# UI Automation control type ids for find_controls (ControlTypeProperty values).
+CONTROL_TYPES={50000:"Button",50031:"Button",50011:"MenuItem",50010:"MenuBar",50019:"Tab",50007:"ListItem",50024:"TreeItem",
+               50002:"CheckBox",50013:"Radio",50003:"ComboBox",50004:"Edit",50005:"Link",50015:"Slider",50016:"Spinner",
+               50029:"Row",50035:"Header",50006:"Image",50021:"Toolbar"}
+BROWSERS=("chrome","msedge","firefox","brave","opera","vivaldi","arc","zen","librewolf","waterfox","floorp","thorium","iexplore")
+
+def find_controls(hwnd,limit=600,timeout=3.0):
+    """Every visible, named control of an app window, in one UI Automation
+    query rather than a walk, so controls deep inside web pages (a video
+    player's buttons) are found too. Reads names only, never field contents.
+    Falls back to walking the tree if the query isn't possible."""
+    if not WIN or not hwnd: return []
+    import uiautomation as auto
+    with auto.UIAutomationInitializerInThread():
+        try:
+            found=_find_all(auto,hwnd,limit,timeout)
+            if found is not None: return found
+        except Exception: pass
+    return ui_elements(hwnd,limit=min(limit,200),budget=timeout,max_depth=40)
+
+def _find_all(auto,hwnd,limit,timeout):
+    client=auto._AutomationClient.instance(); uia=client.IUIAutomation
+    root=auto.ControlFromHandle(hwnd)
+    if root is None: return None
+    win=W.RECT(); u.GetWindowRect(W.HWND(hwnd),C.byref(win))
+    cond=None
+    for t in CONTROL_TYPES:
+        c=uia.CreatePropertyCondition(30003,t)                                # ControlType
+        cond=c if cond is None else uia.CreateOrCondition(cond,c)
+    cond=uia.CreateAndCondition(cond,uia.CreatePropertyCondition(30022,False))   # IsOffscreen = false
+    req=uia.CreateCacheRequest()
+    for pid in (30005,30003,30001,30010,30011):   # Name, ControlType, BoundingRectangle, IsEnabled, AutomationId
+        req.AddProperty(pid)
+    old=None
+    try:   # don't let a hung app hold Nebula up for UI Automation's default 20 s
+        u2=uia.QueryInterface(client.UIAutomationCore.IUIAutomation2); old=(u2.TransactionTimeout,u2.ConnectionTimeout)
+        u2.TransactionTimeout=int(timeout*1000); u2.ConnectionTimeout=2000
+    except Exception: u2=None
+    try: found=root.Element.FindAllBuildCache(4,cond,req)                  # TreeScope_Descendants
+    finally:
+        if u2 is not None and old:
+            try: u2.TransactionTimeout,u2.ConnectionTimeout=old
+            except Exception: pass
+    if not found: return []
+    out=[]
+    for i in range(min(found.Length,4000)):
+        if len(out)>=limit: break
+        try:
+            e=found.GetElement(i)
+            kind=CONTROL_TYPES.get(e.CachedControlType)
+            r=e.CachedBoundingRectangle; l,t,rt,b=r.left,r.top,r.right,r.bottom
+            if not kind or rt-l<4 or b-t<4: continue
+            if rt<=win.left or l>=win.right or b<=win.top or t>=win.bottom: continue   # scrolled out of the window
+            name=" ".join((e.CachedName or e.CachedAutomationId or "").split())[:80]
+            if not name and kind not in ("Edit","ComboBox"): continue
+            out.append(dict(id=len(out)+1,type=kind,name=name,state="" if e.CachedIsEnabled else "disabled",
+                            center=((l+rt)//2,(t+b)//2),rect=(l,t,rt,b)))
+        except Exception: continue
     return out
 
 # -------------------------------------------------------------- microphone ---

@@ -50,6 +50,8 @@ Set-Pref @{ ScanAvgCPULoadFactor = 100; DisableCpuThrottleOnIdleScans = $true }
 
 Write-Host '== Updating signatures'
 & $mp -SignatureUpdate | Out-Host
+Write-Host '== Cloud protection'
+& $mp -ValidateMapsConnection | Out-Host
 Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, AMEngineVersion, AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
 
 Write-Host '== Making sure Defender detects the EICAR test file'
@@ -71,6 +73,8 @@ foreach ($item in $Path) {
 
 if ($Installer) {
   Write-Host '== Installing with real-time protection on'
+  # Defender flags the runner's own job helper (provjobd.exe) and would kill the run.
+  try { Add-MpPreference -ExclusionPath (Join-Path ([IO.Path]::GetTempPath()) 'provjobd*') } catch { Write-Warning "Add-MpPreference: $_" }
   Set-Pref @{ DisableRealtimeMonitoring = $false }
   Start-Sleep -Seconds 5
   $on = (Get-MpComputerStatus).RealTimeProtectionEnabled
@@ -93,18 +97,24 @@ if ($Installer) {
     }
   } catch {
     $flagged.Add("$setup ($($_.Exception.Message))")
+  } finally {
+    Set-Pref @{ DisableRealtimeMonitoring = $true }
   }
 }
 
 Write-Host '== Defender detections during this check'
 $events = Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -ErrorAction SilentlyContinue |
   Where-Object { $_.TimeCreated -ge $started -and $_.Id -in 1006, 1007, 1008, 1015, 1116, 1117, 1118, 1119 }
+$ours = @($Path | ForEach-Object { (Resolve-Path $_).Path })
+if ($Installer) { $ours += (Resolve-Path $Installer).Path; $ours += $dir }
 foreach ($e in $events) {
+  $where = if ($e.Message -match '(?m)^\s*Path:\s*(.+)$') { $Matches[1].Trim() } else { '' }
+  $mine = $where -match 'NebulaDesk|nebula-install-test|\\is-[A-Z0-9]+\.tmp\\' -or @($ours | Where-Object { $where -like "*$_*" }).Count
+  if ($e.Id -eq 1116 -and $where -and !$mine) { Write-Host "--- $($e.TimeCreated): ignoring a detection outside Nebula's files: $where"; continue }
   Write-Host "--- $($e.TimeCreated) event $($e.Id)"
   $e.Message | Out-Host
+  if ($e.Id -eq 1116 -and $mine) { $flagged.Add("$where (event 1116)") }
 }
-Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $started } | Format-List ThreatID, Resources, ActionSuccess | Out-Host
-Get-MpThreat -ErrorAction SilentlyContinue | Format-List ThreatName, ThreatID, SeverityID | Out-Host
 
 if ($flagged.Count) {
   throw "Microsoft Defender flagged: $($flagged -join '; ')"

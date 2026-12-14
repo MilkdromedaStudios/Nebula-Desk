@@ -138,3 +138,12 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Follow my cursor: turn it on from the tray. The companion follows the mouse smoothly, flips near edges and changes monitors, never blocks clicks, and comes back to the cursor after a task. Turn it off: it returns to the bar.
 - Usage heads-up: with a nearly exhausted Groq key, one notification per day per model.
 - Erase my data: memories, recent conversation, reminders, routines, notes, the agent list and learned skills are gone. Settings and API keys remain, and Documents\Nebula Agents is untouched.
+
+## v0.12.1 checks
+
+- Finding: in YouTube (Chrome, Edge and Firefox), ask "circle the play button" with the controls showing and hidden. The loop goes around ▶ instantly, and Tray → Last reply shows no provider request ("On-screen controls"). Repeat for "where's the settings icon?", "highlight the search box", "draw an arrow to the subscribe button" and "circle the full screen button".
+- Spotify and the Media Player app: "circle the play button" picks the main ▶, not a track's row.
+- A game or a picture with a ▶ drawn in it (no UI Automation names): Nebula looks (two small requests) and circles it. Ask for something that isn't there: it says what it sees instead.
+- "click the play button" with Click and type on: it clicks ▶ and nothing else. Off: it only points.
+- Requests that aren't about the screen ("where's Paris?", "find me a good restaurant", "show me how to install Python") don't take a screenshot.
+- Install the release on a clean Windows 11 PC with Windows Security on: no virus warning or quarantine. Note exactly what SmartScreen and the browser say.

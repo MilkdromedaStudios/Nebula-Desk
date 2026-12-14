@@ -1,12 +1,13 @@
 """Tools Nebula can use while it works out an answer: search the web, read a
 page, look at the focused app's controls, and remember how it did something.
 Every result is untrusted data for the model, never an instruction."""
-import json, socket
+import json, socket, time
 from urllib.parse import quote, urljoin
 import requests
 from . import windows, skills
 from .core import check_url, blocked_ip, html_text, parse_ddg, element_lines, today_context
 from .groq import RateLimited, RequestCancelled, check, request_with_retry
+from .locate import rank, pick_controls
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36 NebulaDesk"
 SEARCH_MODELS = ("openai/gpt-oss-20b", "openai/gpt-oss-120b")
@@ -33,10 +34,11 @@ class Toolbox:
         from .providers import as_api
         self.api = as_api(api); self.hwnd = hwnd; self.web = web; self.controls = controls and bool(hwnd); self.learn = learn
         self.progress = progress or (lambda text: None); self.models = set(); self.elements = {}; self.rects = {}; self.used = []; self.lessons = []
+        self.listing = ""   # the app's controls, once read up front by scan()
         self.app, self.title = windows.window_info(hwnd) if hwnd else ("", "")
 
     def names(self):
-        return [n for n, on in (("web_search", self.web), ("read_page", self.web), ("inspect_app", self.controls), ("remember", self.learn)) if on]
+        return [n for n, on in (("web_search", self.web), ("read_page", self.web), ("inspect_app", self.controls and not self.listing), ("remember", self.learn)) if on]
     def specs(self): return [SPECS[n] for n in self.names()]
 
     def run(self, name, arguments):
@@ -114,7 +116,26 @@ class Toolbox:
         return f"Title: {title}\nURL: {url}\n\n{content}" if content else "The page had no readable text."
 
     # ---------------------------------------------------------------- app ---
+    def scan(self, target=None):
+        """Read the app's controls before asking the AI, in one fast query, so
+        it can point at them by id (no tool round needed). Returns the
+        controls that fit target, best first: [(score, control)]."""
+        if not self.controls: return []
+        els = windows.find_controls(self.hwnd)
+        ranked = rank(target, els) if target else []
+        if target and not ranked and self.app in windows.BROWSERS:
+            # Browsers build their page's accessibility tree the first time
+            # anyone asks, so a second look often finds what the first missed.
+            time.sleep(.6); els = windows.find_controls(self.hwnd); ranked = rank(target, els)
+        listed = pick_controls(ranked, els)
+        self.elements = {str(e["id"]): e["center"] for e in listed}
+        self.rects = {str(e["id"]): tuple(e["rect"]) for e in listed}
+        head = f"App: {self.app} — {self.title[:120]}\n"
+        self.listing = head + (element_lines(listed) if listed else "No operable controls were found; this app may not expose UI Automation.")
+        return ranked
+
     def inspect_app(self):
+        if self.listing: return self.listing
         if not self.hwnd: return "No app window is focused."
         self.progress(f"Looking at {self.app or 'the app'}’s controls…")
         els = windows.ui_elements(self.hwnd, limit=80)
