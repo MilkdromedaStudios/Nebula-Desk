@@ -202,7 +202,7 @@ class FindControlsOnWindows(unittest.TestCase):
             l, t, r, b = best["rect"]; self.assertTrue(r > l and b > t)
         finally:
             if hwnd: ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)   # WM_CLOSE: only the window this test opened
-            proc.kill()
+            proc.kill(); proc.wait(10)
 
 
 if __name__ == "__main__":

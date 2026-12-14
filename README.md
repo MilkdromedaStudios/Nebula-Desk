@@ -26,7 +26,7 @@ Nebula Desk isn't code-signed yet, so Windows doesn't know who published it:
 
 - **"Windows protected your PC"** (SmartScreen): choose **More info**, then **Run anyway**.
 - **Your browser says the download may be harmful:** open its downloads list and choose **Keep**.
-- **An antivirus calls it a virus:** that's a false positive. Every release is built in the open by GitHub Actions from this repository and is scanned with Microsoft Defender before it's published, including a real install with real-time protection on. In Windows Security, go to Protection history and choose **Allow** (or restore it from your antivirus's quarantine). Please also [open an issue](https://github.com/MilkdromedaStudios/Nebula-Desk/issues) saying which antivirus and what it said.
+- **An antivirus calls it a virus:** that's a false positive. Every release is built in the open by GitHub Actions from this repository and is scanned with Microsoft Defender before it's published, including everything a real install puts on disk. In Windows Security, go to Protection history and choose **Allow** (or restore it from your antivirus's quarantine). Please also [open an issue](https://github.com/MilkdromedaStudios/Nebula-Desk/issues) saying which antivirus and what it said.
 
 `SHA256SUMS.txt` lists the checksum of each download.
 
@@ -234,7 +234,7 @@ There's no main window, console or taskbar button. The cursor and drawings are c
 To publish a release, bump `__version__` in `nebula/__init__.py` and merge the change to `main`. The Release workflow then tests, packages and publishes `v<version>`, creating the tag. Versions that are already released are skipped.
 
 
-Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe` with the Nebula icon. It compiles PyInstaller's bootloader for Nebula when Visual Studio's C++ build tools are installed: the stock bootloader is shared with countless other programs and is often flagged by antivirus. The exe carries its name, publisher and version, and isn't UPX-packed. Releases also run `tools/defender_check.ps1`, which scans the build and does a real install with Microsoft Defender's real-time protection on, and won't publish if anything is flagged. To check an existing release, run the Windows build workflow by hand with its tag. After a brand change, regenerate the icon with `python tools/make_icon.py`. Keep the whole output directory. The EXE uses windowed mode.
+Run `build.bat` to test and package `dist/NebulaDesk/NebulaDesk.exe` with the Nebula icon. It compiles PyInstaller's bootloader for Nebula when Visual Studio's C++ build tools are installed: the stock bootloader is shared with countless other programs and is often flagged by antivirus. The exe carries its name, publisher and version, and isn't UPX-packed. Releases also run `tools/defender_check.ps1`, which scans the build, does a real install and scans everything it installed, and won't publish if Microsoft Defender flags anything. To check an existing release, run the Windows build workflow by hand with its tag. After a brand change, regenerate the icon with `python tools/make_icon.py`. Keep the whole output directory. The EXE uses windowed mode.
 
 ## Windows Insider compatibility
 
