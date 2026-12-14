@@ -3,9 +3,11 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.11.3 · Windows 10/11 x64
+Milkdromeda Studios · v0.12.0 · Windows 10/11 x64
 
-Nebula is a tray-first AI desktop guide. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screen when you allow it, and can click and type for you, but only when you ask.
+Nebula is a tray-first AI desktop buddy. It has its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screens when you allow it, and points the way: it walks you through tasks one step at a time, draws on your screen, and can click and type for you, but only when you ask. Hold a key to talk to it or to dictate into any app. It remembers what you tell it, reminds you, and runs background agents that research, write and organize while you keep working.
+
+**What's new in 0.12:** step-by-step walkthroughs that wait for you · drawing on screen · every monitor · autopilot until it's done · hold-to-talk and dictation · memory · reminders, notes and routines · background agents · email, calendar and Notion drafts · a hub for all of it · a companion that follows your cursor.
 
 <p align="center"><img src="docs/preview-search.png" width="640" alt="Smart search bar"></p>
 
@@ -24,6 +26,14 @@ The installer is unsigned, so SmartScreen may warn you. `SHA256SUMS.txt` lists t
 2. Run `setup.bat` once. For later launches, double-click `run.vbs` (no console).
 3. Right-click the Nebula tray icon → Settings and paste a [Groq API key](https://console.groq.com/keys).
 4. Click the Nebula search box on the taskbar or press **Ctrl+Alt+Space**. Enable screen vision in Settings if you want screen-aware pointing.
+5. First launch plays a short tour; Tray → **Take the tour** shows it again.
+
+| Shortcut | What it does |
+| --- | --- |
+| **Ctrl+Alt+Space** | Ask Nebula (focus the search bar) |
+| **Hold Ctrl+Alt+V** | Talk to Nebula; let go to send. A quick tap listens until you pause |
+| **Hold Ctrl+Alt+D** | Dictate: what you say is typed into the app you're in |
+| **Esc** | Stop an action, a walkthrough, autopilot, listening or speech |
 
 ## Smart search bar
 
@@ -47,7 +57,9 @@ The Win key still opens normal Start search, and Nebula steps aside while Start 
 
 ## Your companion
 
-Nebula is now a little expressive cursor pet by default. The sparkle in the search bar briefly shows a face and then returns to the sparkle, and the flying default cursor blinks, smiles, and looks curious or thoughtful. Left-click the tray icon (or right-click → **♥ Companion home…**) to open a small tray-anchored popover, rename it, pet it, feed it Stardust, or play a short desktop flight. Click outside or press Escape to dismiss. After a reply disappears, the companion stays on screen for eight seconds by default. In Settings → Companion, adjust the delay (0–120 seconds) or turn Return to taskbar off to keep it outside. Use Come out / Send home in the popover for manual control. Care is local and never sends a prompt to an AI provider. Completed AI tasks give 10 XP and 3 Stardust; every 50 XP is a level. Comet (level 5), Nova (15), and Celestial (30) unlock automatic cosmetic colors. There is no decay, obligation, payment or functionality gate. Progress is saved in `%LOCALAPPDATA%\NebulaDesk\companion.json`. Turn **Pet appearance** off in the tray to restore the regular cursor. Imported skins and non-default cursor styles remain unchanged. Reduce motion still works.
+Nebula is a little expressive cursor pet by default. The sparkle in the search bar briefly shows a face and then returns to the sparkle, and the flying default cursor blinks, smiles, and looks curious or thoughtful. Left-click the tray icon (or right-click → **♥ Companion home…**) to open a small tray-anchored popover, rename it, pet it, feed it Stardust, or play a short desktop flight. Click outside or press Escape to dismiss. After a reply disappears, the companion stays on screen for eight seconds by default. In Settings → Companion, adjust the delay (0–120 seconds) or turn Return to taskbar off to keep it outside. Use Come out / Send home in the popover for manual control. Care is local and never sends a prompt to an AI provider. Completed AI tasks give 10 XP and 3 Stardust; every 50 XP is a level. Comet (level 5), Nova (15), and Celestial (30) unlock automatic cosmetic colors. There is no decay, obligation, payment or functionality gate. Progress is saved in `%LOCALAPPDATA%\NebulaDesk\companion.json`. Turn **Pet appearance** off in the tray to restore the regular cursor. Imported skins and non-default cursor styles remain unchanged. Reduce motion still works.
+
+**Next to my cursor.** Settings → Companion → **Where Nebula waits** → *Next to my cursor* (or Tray → **Follow my cursor**) keeps Nebula beside your mouse, tagging along as you move, so it's right there when you ask. It's click-through, so it never gets in the way, and it flips sides near screen edges. When a task is done it comes back to your cursor instead of the taskbar.
 
 ## Nebula's cursor
 
@@ -59,6 +71,22 @@ Nebula lives in the search bar. For each task, it pops out of the bar's sparkle 
 
 If the provider's limit is reached (Groq's free plan, for example), Nebula says so and flies home to rest. The search bar then shows a countdown until the limit resets.
 
+## Walkthroughs that wait for you
+
+Ask "walk me through turning on dark mode" or "show me how to add a printer", and Nebula guides you one step at a time. It flies to what to click, circles it, and says what to do. Then it waits. When you've clicked (or pressed Enter), it looks at the screen again and shows the next step, until it says you're done. If a step didn't work, it notices on the next look and helps you get back on track.
+
+- "How do I…" questions about something on screen become walkthroughs automatically; questions that don't need the screen get a normal answer.
+- Nebula never clicks for you during a walkthrough; you do each step. Clicks on Nebula's own bubble or search bar don't count.
+- Esc or Tray → Stop ends it. It also ends after 15 steps or three idle minutes. Turn walkthroughs off in Settings → Assistant → **Walk me through it**.
+
+## Draws on your screen
+
+While it explains, Nebula can draw like a teacher with a pen: a loop around a button, a box around a section, an arrow pointing the way, an underline, or a marker highlight, with a short label. Drawings are sketched in, see-through to your clicks, never captured in Nebula's own screenshots, and fade when the step ends. Ask "circle the setting I need" or "highlight where the error is", or let Nebula draw when a target is small. Turn it off in Settings → Assistant → **Draw on my screen**.
+
+## Every monitor
+
+Settings → Assistant → **Look at** → *All my screens* lets Nebula see every monitor (the one under your mouse first), so it can point, draw and click across screens. The default, *Screen under my mouse*, sends less data per request. If a provider's model only accepts one image, Nebula notices and keeps just your mouse's screen.
+
 ## Click and type, only when asked
 
 <p align="center"><img src="docs/preview-cursor.png" width="560" alt="Nebula cursor"></p>
@@ -67,20 +95,59 @@ If the provider's limit is reached (Groq's free plan, for example), Nebula says 
 - It takes at most 6 actions per request, paced so you can watch each one. Allowed actions are click, double-click, right-click, scroll, type, key combinations (never the Windows key), launching a Start app, and a short wait.
 - **Your mouse stays yours.** Clicks and scrolling go through Windows UI Automation: Nebula invokes, toggles, selects or focuses the element directly, so you can keep moving your mouse. Only when an element doesn't support that does Nebula borrow the pointer for about 20 ms and put it straight back. Typing stops if you switch to another window, so it never types into the wrong place.
 - Clicking needs Screen vision, or Read app controls (see Tools). Press **Esc** or choose Tray → **Stop** to end an action sequence straight away. You can turn the feature off in Settings or from the tray.
+- **Keeps going until it's done.** For tasks that take more than one look ("open Notepad, turn on word wrap and type my shopping list"), Nebula acts, looks at the result, and continues, for up to 3 more rounds by default (Settings → Assistant → **Keep going until it's done**, 0–6). Each round shows "Round 2", "Round 3"… in the bubble. Rounds only continue while Nebula is actually acting, and Esc stops it at any point.
 
 ## Talk to Nebula
 
-Click the mic at the right of the search bar, or press **Ctrl+Alt+V** from anywhere, and just talk. Nebula listens until you pause for about a second. You can also click the mic again, or press Esc to cancel. It then transcribes what you said with Groq's Whisper (`whisper-large-v3-turbo`) using your existing key, and handles it exactly as if you'd typed it and pressed Enter: "open Spotify" opens it, and "what's the best coding agent by benchmark?" asks Nebula.
+**Hold Ctrl+Alt+V** from anywhere, say what you want, and let go: Nebula comes to your mouse with a live waveform while it listens. Or tap the shortcut (or click the mic at the right of the search bar) and Nebula listens until you pause for about a second. Tap again to finish early, or press Esc to cancel. It then transcribes what you said with Groq's Whisper (`whisper-large-v3-turbo`) using your existing key, and handles it exactly as if you'd typed it and pressed Enter: "open Spotify" opens it, and "what's the best coding agent by benchmark?" asks Nebula.
 
 - The microphone is only open while the mic button is lit. Nebula never listens in the background.
 - If nobody speaks within about 7 seconds, nothing is uploaded, and Nebula suggests checking the microphone.
 - Settings → Voice has three options. **Send when I stop talking** can be turned off so your words wait in the bar for you to edit first. **Language** can be set if auto-detect mishears you. Voice can also be turned off completely.
+
+### Dictation
+
+**Hold Ctrl+Alt+D** in any app (email, chat, a document, a form) and speak; when you let go, Nebula types what you said where your cursor is. It removes "um" and "uh", and understands "comma", "question mark", "exclamation mark", "new line", "new paragraph", and "period" at the end of a sentence. Turn on Settings → Voice → **Polish my dictation** to fix grammar and punctuation with your AI provider first (one small request). If you switch windows before it types, your words go to the clipboard instead. Dictated text is never sent to the assistant, only transcribed.
 
 ### Talk back
 
 When you talk to Nebula, it answers out loud too. Each bubble stays up until Nebula has finished saying it. Esc stops it talking. Settings → Voice → **Talk back** can be set to *When I talk to it* (the default), *Always* or *Off*.
 
 **Natural voice.** For a voice that sounds like a person rather than a classic Windows voice, go to Settings → Voice → **Natural voice** → **Download**. It's a one-time 255 MB download from Hugging Face. The voice is [Supertonic 2](https://huggingface.co/Supertone/supertonic-2) by Supertone, and it runs entirely on your PC: free, offline, and none of your Groq limit. A typical reply is ready in well under a second, and speech starts after the first sentence. There are ten voices to choose from (*Natural · Woman 1–5*, *Man 1–5*), plus the speaking speed and a Test button. Speaking English, Spanish, Portuguese, French or Korean? Set Settings → Voice → Language and Nebula speaks with the right accent. The voice loads when you press the mic and frees its memory (about 300 MB) after five idle minutes. Until it's downloaded, or if it ever fails, Nebula uses a built-in Windows voice. Pick a Windows voice in the Voice list to keep using one.
+
+## Remembers you
+
+Say "remember that my team is called Atlas" or "remember I prefer metric units" and Nebula keeps it, then uses it when it's relevant. "What do you remember about me?" lists it, and "forget my team" removes it. With Settings → Memory and agents → **Pick things up as we talk** on, Nebula can also save a lasting fact you mention in passing. Memory refuses passwords, PINs and card numbers, and stays on this PC in `%LOCALAPPDATA%\NebulaDesk\memory.json`. Recent conversation (six turns, kept for 12 hours) carries over a restart, so follow-ups still make sense. Manage everything in the hub's Memory tab.
+
+## Reminders, notes and routines
+
+- **Reminders:** "remind me to stretch in 20 minutes", "remind me to call mum tomorrow at 6pm", "remind me every weekday at 9 to check email". Nebula pops out, says it and shows a notification when it's time. These are understood on this PC, with no request to your provider.
+- **Notes:** "note: buy batteries" or "jot that down" adds to your notes, which you can edit in the hub.
+- **Routines** are background agents on a schedule: "every weekday at 8am summarize tech news", "every Monday at 9 plan my week from my notes". Hourly, daily, weekday and weekly schedules are supported. A routine missed while your PC was off runs once if it's under 12 hours late, otherwise it waits for next time.
+
+Reminders and routines run while Nebula is running.
+
+## Background agents
+
+Start a sentence with "agent:" ("agent: compare the three quietest dishwashers under $800"), add "in the background", or choose **Run as a background agent** in the search flyout. An agent works on its own while you keep using your PC: it searches the web, reads pages, writes reports and drafts, prepares calendar events, email drafts and reminders, saves notes, creates Notion pages, and can tidy a folder. Up to three run at once; more wait in a queue. When one finishes, Nebula tells you with a short summary.
+
+- Everything an agent makes goes to `Documents\Nebula Agents\<date> <task>`, with a `report.md`.
+- Agents never send, buy, post or delete anything, and never run code. Files that Windows could run get `.txt` added.
+- **Organizing files** only proposes moves within Desktop, Documents, Downloads and Pictures. Nothing moves until you press **Approve moves** in the hub. Files keep their names, nothing is overwritten, and **Undo moves** puts them back.
+- Each agent's requests and tokens are counted separately from your own answers.
+
+## The hub
+
+Tray → **Agents and routines…** (or **Reminders, notes and memory…**) opens the hub: start agents and see their progress, results, files and drafts; add, pause, run or remove routines; set and remove reminders; edit your notes; review what Nebula remembers.
+
+## Apps: email, calendar, notes and Notion
+
+Ask "draft an email to sam@example.com about Friday's demo", "put lunch with Ana on my calendar Friday at 1", or "save this to Notion". Nebula prepares it and opens it for you; it never sends anything itself.
+
+- **Email** opens a filled-in draft in your mail app, Gmail or Outlook.com (Settings → Apps). You review it and press Send.
+- **Calendar** events open in your default calendar app (an .ics file, for Outlook or Windows Calendar), or as a filled-in event in Google Calendar or Outlook.com.
+- **Notion:** create an internal integration at notion.so/my-integrations, share a page with it, then paste its token and the page's link in Settings → Apps. Nebula and agents add new pages inside that page. The token is encrypted like your API keys.
+- Nebula only prepares the kinds of things your own words asked for. Text on screen or on a web page can't make it draft an email or add an event.
 
 ## Making your Groq limit last
 
@@ -91,6 +158,8 @@ Nebula keeps the number of Groq requests and tokens per answer low:
 - **Less to send.** The screenshot is 1280 px instead of 1920 px, which roughly halves its cost. Search results, pages, app control lists, OCR text and earlier turns are all trimmed. Nebula is told each tool call costs you, and makes at most 2 calls per round and 3 rounds.
 - **Less reserved.** gpt-oss models run with low reasoning effort. Each answer reserves 1,500 output tokens, or 4,096 when you ask for code, instead of 4,096 every time. Groq counts reserved tokens against your per-minute limit.
 - **Earlier changes still apply.** The screen is only looked at when it's needed, the model list is cached, and voice replies never touch Groq.
+- **Only the instructions it needs.** Instructions for drawing, walkthroughs, autopilot, apps, memory and spoken replies are added to a request only when that request uses them. Memory, reminders, routines and starting agents are handled on this PC with no request at all.
+- **A heads-up before you run out.** When your provider reports that today's requests are nearly used up, Nebula tells you once a day (Settings → Memory and agents → **Usage heads-up**).
 
 ## Knows what day it is
 
@@ -127,7 +196,7 @@ Nebula uses Groq by default, because its free plan is enough for everyday use. Y
 
 ## Tray-only behavior
 
-There's no main window, console or taskbar button. The cursor is click-through; the speech card and search bar are tool overlays. Left-click a speech card to copy its full message to the clipboard without taking keyboard focus. A brief Copied confirmation appears. Settings open only when you choose them. On first launch, a tray notification asks for your API key. Turn on Launch with Windows in Settings if you want it to start with Windows.
+There's no main window, console or taskbar button. The cursor and drawings are click-through; the speech card and search bar are tool overlays. The hub and Settings open only when you choose them. Left-click a speech card to copy its full message to the clipboard without taking keyboard focus. A brief Copied confirmation appears. Settings open only when you choose them. On first launch, a tray notification asks for your API key. Turn on Launch with Windows in Settings if you want it to start with Windows.
 
 ## Capabilities
 
@@ -151,6 +220,6 @@ Designed for stable and Insider Beta Windows builds using documented Win32 calls
 
 ## Privacy
 
-Nebula sends your requests to the AI provider you chose (Groq by default) and to no one else. With screen vision off, only prompts and recent conversation context go to the provider. With vision on, the current monitor image (unless the screen model is *None*) and OCR text also go to it, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to DuckDuckGo (or Groq's browser search or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to the provider when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. Voice: audio is recorded only while the mic is lit and is sent to Groq or OpenAI for transcription. Nothing is kept on this PC. Spoken replies are made on this PC, by the natural voice or by Windows, and sent nowhere. The natural voice's files come from huggingface.co, pinned to one version and checked against SHA-256 checksums before use. The update check sends an anonymous request to the GitHub API.
+Nebula sends your requests to the AI provider you chose (Groq by default) and to no one else. With screen vision off, only prompts and recent conversation context go to the provider. With vision on, the current monitor image (unless the screen model is *None*) and OCR text also go to it, but only for requests that need them. For other requests, only the prompt goes to a small model that decides, and the screenshot is discarded on this PC. Close private windows before you send a prompt. Clicks and typing use the standard Windows `SendInput` API, only for actions you asked for. Nebula refuses the Windows key and never runs generated code. With Search the web on, Nebula's search queries go to DuckDuckGo (or Groq's browser search or Wikipedia as fallbacks), and the pages it reads are fetched from this PC. With Read app controls on, the name and title of the app you're using and the labels of its controls go to the provider when Nebula inspects it. Learned skills never leave this PC except as context for your own requests. Voice: audio is recorded only while Nebula shows it's listening (the lit mic or the waveform by your mouse) and is sent to Groq or OpenAI for transcription. Nothing is kept on this PC. Dictation types only into the window you started in, and with Polish on, the transcribed text also goes to your AI provider. With *All my screens* on, screenshots of every monitor go to the provider for requests that need the screen. Memory, recent conversation, reminders, routines, notes and the agent list are kept in `%LOCALAPPDATA%\NebulaDesk`; memories relevant to a request are sent with it. Background agents send their task, and what they find on the web, to your provider; their files stay in `Documents\Nebula Agents`. Notion pages are sent to Notion only when you or an agent create one. Settings → Privacy and data → **Erase my data** forgets memories, recent conversation, reminders, routines, notes, the agent list and learned skills. Spoken replies are made on this PC, by the natural voice or by Windows, and sent nowhere. The natural voice's files come from huggingface.co, pinned to one version and checked against SHA-256 checksums before use. The update check sends an anonymous request to the GitHub API.
 
 See LICENSE. The optional natural voice model is Supertonic 2 by Supertone Inc., downloaded separately under the [OpenRAIL-M license](https://huggingface.co/Supertone/supertonic-2/blob/main/LICENSE), which includes use restrictions. Nebula's code that runs it is MIT.

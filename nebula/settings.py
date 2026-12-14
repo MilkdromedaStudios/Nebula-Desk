@@ -3,7 +3,12 @@ from pathlib import Path
 ROOT=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"NebulaDesk"
 CONFIG=ROOT/"settings.json"
 CURSOR_SIZE=30
-DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,pet_mode=True,pet_return=True,pet_linger=8,reduce_motion=False,cursor_style="nebula",cursor_fill="#8b5cf6",cursor_outline="#ffffff",size=CURSOR_SIZE,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None,provider="groq",providers=[])
+DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,pet_mode=True,pet_return=True,pet_linger=8,reduce_motion=False,cursor_style="nebula",cursor_fill="#8b5cf6",cursor_outline="#ffffff",size=CURSOR_SIZE,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None,provider="groq",providers=[],
+             guide=True,draw=True,autopilot=3,screens="focus",reply_style="balanced",dictation=True,dictate_polish=False,
+             pet_home="bar",memory=True,memory_auto=True,email_app="default",calendar_app="default",notion_parent="",tour_seen="",
+             agent_notify=True,usage_warn=True)
+CHOICES=dict(screens=("focus","all"),reply_style=("brief","balanced","detailed"),pet_home=("bar","cursor"),
+             email_app=("default","gmail","outlook"),calendar_app=("default","google","outlook"))
 def load():
     try:
         d=json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -15,7 +20,13 @@ def load():
             c[k]=max(lo,min(hi,int(c[k])))
         if c["mode"] not in ("auto","manual","floating"): c["mode"]="auto"
         if c["offset"] is not None: c["offset"]=int(c["offset"])
-        for k in ("screen","ocr","startup","actions","updates","trail","pet_mode","pet_return","reduce_motion","web","controls","learn","voice","voice_send"): c[k]=c[k] is True
+        for k in ("screen","ocr","startup","actions","updates","trail","pet_mode","pet_return","reduce_motion","web","controls","learn","voice","voice_send",
+                  "guide","draw","dictation","dictate_polish","memory","memory_auto","agent_notify","usage_warn"): c[k]=c[k] is True
+        c["autopilot"]=max(0,min(6,int(c["autopilot"]))) if isinstance(c["autopilot"],(int,float)) and not isinstance(c["autopilot"],bool) else DEFAULT["autopilot"]
+        for k,ok in CHOICES.items():
+            if c[k] not in ok: c[k]=DEFAULT[k]
+        for k,n in (("notion_parent",300),("tour_seen",20)):
+            if not isinstance(c[k],str) or len(c[k])>n: c[k]=""
         if not isinstance(c["skipped_version"],str): c["skipped_version"]=""
         if not isinstance(c["prev_searchbox"],int) or isinstance(c["prev_searchbox"],bool): c["prev_searchbox"]=None
         if not isinstance(c["cursor_path"],str): c["cursor_path"]=""

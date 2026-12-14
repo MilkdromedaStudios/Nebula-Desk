@@ -51,6 +51,16 @@ def _int(v):
     try: return int(float(v))
     except (TypeError,ValueError): return None
 
+_sink=threading.local()
+
+@contextmanager
+def usage_scope(sink):
+    """Count this thread's requests into `sink` (a dict with requests/tokens)
+    instead of the current answer's meter: background agents keep their own tally."""
+    previous=getattr(_sink,"value",None); _sink.value=sink
+    try: yield sink
+    finally: _sink.value=previous
+
 class Usage:
     """Requests and tokens per answer, and what Groq says is left
     (x-ratelimit-*: requests per day, tokens per minute) per model."""
@@ -64,8 +74,10 @@ class Usage:
         model=data.get("model") if isinstance(data,dict) else None
         used=(data.get("usage") or {}).get("total_tokens") if isinstance(data,dict) else None
         counted=isinstance(data,dict) and ("choices" in data or "text" in data) or getattr(r,"status_code",0)==429   # not /models
+        sink=getattr(_sink,"value",None)
         with self.lock:
-            if counted: self.requests+=1; self.tokens+=_int(used) or 0
+            if counted and sink is not None: sink["requests"]=sink.get("requests",0)+1; sink["tokens"]=sink.get("tokens",0)+(_int(used) or 0)
+            elif counted: self.requests+=1; self.tokens+=_int(used) or 0
             limits={k:_int(h.get("x-ratelimit-"+k)) for k in ("limit-requests","remaining-requests","limit-tokens","remaining-tokens")}
             if model and any(v is not None for v in limits.values()): self.models[model]=limits
     def summary(self):

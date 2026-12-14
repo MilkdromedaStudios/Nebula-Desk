@@ -1,4 +1,5 @@
-import math, os, random, sys, threading, time
+import datetime, math, os, random, sys, threading, time
+from pathlib import Path
 from urllib.parse import quote_plus
 from PySide6.QtCore import (Qt, QObject, Signal, QTimer, QPoint, QPointF, QRect, QRectF, QPropertyAnimation,
                             QEasingCurve, QElapsedTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, QEvent, QUrl, QFileInfo, QSize)
@@ -12,8 +13,16 @@ from . import settings, windows, brand, updater, skills, voice, providers, groq,
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
                    visible_fraction, intersect, search_results, classify, parse_keys, wants_action, Result,
-                   POINTER_ACTIONS, pill_height, logical_point, speakable, smalltalk_reply, request_policy, Plan, Step, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait)
+                   POINTER_ACTIONS, pill_height, logical_point, speakable, smalltalk_reply, request_policy, Plan, Step, ease_in_out, ease_out_back, ease_in, arc_control, bezier, fmt_wait,
+                   wants_guide, agent_request, memory_command, parse_reminder, routine_request, describe_schedule, fmt_when, clean_dictation, low_usage,
+                   follow_target, app_intents)
 from .agent import Agent, RateLimited
+from .agents import Agents
+from .reminders import REMINDERS, ROUTINES
+from .memory import STORE as MEMORY, load_history, save_history, clear_history
+from . import integrations
+from .sketch import Sketchbook
+from .hub import Hub
 from .groq import usage, retry_scope, RequestCancelled
 from .skins import read_skin
 from .pet import Companion
@@ -45,6 +54,9 @@ class Bridge(QObject):
     voice_dl_done = Signal(str)
     models_loaded = Signal(str, object)
     round_event = Signal(object)
+    agent_event = Signal(str, str)
+    dictated = Signal(str, str)
+    notice = Signal(str, str)
 
 
 def overlay(w):
@@ -189,6 +201,8 @@ class Cursor(QWidget):
         # motion state (global, logical coordinates)
         self.tipf = QPointF(0, 0); self.flight = None; self.scale = 1.0; self.grow = None; self.spin = 0.0
         self.tilt = 0.0; self.stretch = 1.0; self.land = None; self.trail = []; self.sparks = []; self.home = False
+        self.level = 0.0; self.levels = [0.0] * 5   # microphone level while listening
+        self.follow = None                          # callable -> QPointF: tag along next to the mouse
         self.resize(self.SIZE, self.SIZE); self.hot = QPoint(self.SIZE // 2, self.SIZE // 2)
         self.reload()
 
@@ -231,7 +245,17 @@ class Cursor(QWidget):
             self.schedule_frame()
 
     def set_state(self, state):
-        self.state = state; self.tag = state in ("thinking", "acting"); self.wake(); self.update()
+        self.state = state; self.tag = state in ("thinking", "acting")
+        if state != "listening": self.level = 0.0; self.levels = [0.0] * 5
+        self.wake(); self.update()
+    def listen(self, level):
+        """Feed the microphone level (0..1) to the listening waveform."""
+        self.level = max(0.0, min(1.0, float(level))); self.wake()
+        if self.cfg.get("reduce_motion"): self.levels = [self.level] * 5; self.update()
+    def set_follow(self, target):
+        """target: callable returning where to sit (QPointF), or None to stop following."""
+        self.follow = target
+        if target: self.anim.setInterval(16); self.wake()
     def wake(self):
         if self.isVisible() and not self.anim.isActive() and not self.cfg.get("reduce_motion"):
             self.last = self.now()
@@ -351,8 +375,23 @@ class Cursor(QWidget):
                 self.flight = None
                 if not f["home"]: self.land = (now, .32)
                 if f["then"]: f["then"]()
+        calm = True
+        if self.follow and not self.flight and not self.grow and not self.home:
+            goal = self.follow()
+            if goal is not None:
+                d = goal - self.tipf; dist = math.hypot(d.x(), d.y())
+                if dist > 2000: self.tipf = QPointF(goal)        # jumped to another monitor
+                elif dist > .4:
+                    k = min(1.0, dt * 9.0); step = d * k; self.tipf += step; moving = dist > 3; calm = False
+                    self.tilt += (max(-18.0, min(18.0, step.x() / max(dt, .001) / 60.0)) - self.tilt) * min(1.0, dt * 10)
+                self.move(self.tipf.toPoint() - self.hot)
         if not moving:
             self.tilt -= self.tilt * min(1.0, dt * 10); self.stretch += (1 - self.stretch) * min(1.0, dt * 12)
+        if self.state == "listening":
+            for i in range(5):
+                wobble = .55 + .45 * math.sin(now * (7 + i * 1.7) + i * 1.3)
+                goal = self.level * wobble if self.level > .02 else .06 + .04 * math.sin(now * 3 + i)
+                self.levels[i] += (goal - self.levels[i]) * min(1.0, dt * 18)
         if self.grow:
             t0, d, a, b, ease, s0, s1, then = self.grow; k = min(1.0, (now - t0) / d); e = ease(k)
             self.scale = a + (b - a) * e; self.spin = s0 + (s1 - s0) * min(1.0, e)
@@ -368,9 +407,13 @@ class Cursor(QWidget):
             if self.ripple >= 1: self.ripple = None
         if self.land and now - self.land[0] > .45: self.land = None
         self.update()
-        idle = not (self.flight or self.grow or self.sparks or self.trail or self.ripple is not None or self.land
-                    or self.state == "thinking" or self.bubble.isVisible() or self.tag)
-        if idle or self.home and not self.sparks: self.anim.stop()
+        busy = (self.flight or self.grow or self.sparks or self.trail or self.ripple is not None or self.land
+                or self.state in ("thinking", "listening") or self.bubble.isVisible() or self.tag)
+        if self.follow and not self.home:
+            # Keep tracking the mouse, at half rate while nothing else moves.
+            self.anim.setInterval(16 if busy or not calm else 33)
+            return
+        if not busy or self.home and not self.sparks: self.anim.stop()
 
     # ---------------------------------------------------------- paint ---
     def paintEvent(self, e):
@@ -410,7 +453,7 @@ class Cursor(QWidget):
                 p.drawPixmap(QPointF(0, 0), self.frames[self.index][0])
             elif self.cfg.get("pet_mode", True) and self.cfg.get("cursor_style","nebula") == "nebula":
                 size = self.cfg["size"]
-                mood = self.pet_mood or ("thinking" if self.state=="thinking" else "curious" if self.flight or self.state=="acting" else "happy" if self.bubble.isVisible() else "curious")
+                mood = self.pet_mood or ("thinking" if self.state=="thinking" else "curious" if self.flight or self.state in ("acting", "listening") else "happy" if self.bubble.isVisible() else "curious")
                 paint_pet(p, QRectF(-.5,-.5,size-2,size-2), mood, blink=not reduced and now % 4.2 < .13, palette=self.pet_palette)
             else:
                 self.render(); pm, off = self.pointer
@@ -423,6 +466,17 @@ class Cursor(QWidget):
                 pt = c + QPointF(math.cos(a) * r, math.sin(a) * r * .55)
                 p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor((brand.LILAC, brand.CYAN, brand.PINK)[i]))
                 p.drawEllipse(pt, 2.6 + math.sin(a) * .8, 2.6 + math.sin(a) * .8)
+        if self.state == "listening" and self.scale > .5:
+            # Voice waveform beside the pet while Nebula is listening.
+            base = h + QPointF(self.length * .7, self.length * .95); bw = 3.2; gap = 2.6
+            pill = QRectF(base.x() - 6, base.y() - 13, 5 * bw + 4 * gap + 12, 26)
+            p.setPen(QPen(QColor(255, 255, 255, 60), 1)); p.setBrush(QColor(13, 11, 31, 210)); p.drawRoundedRect(pill, 13, 13)
+            for i, lv in enumerate(self.levels):
+                hgt = 3 + 15 * max(0.0, min(1.0, lv))
+                x = base.x() + i * (bw + gap)
+                g = QLinearGradient(QPointF(x, base.y() - hgt / 2), QPointF(x, base.y() + hgt / 2))
+                g.setColorAt(0, QColor(brand.CYAN)); g.setColorAt(1, QColor(brand.VIOLET))
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(g); p.drawRoundedRect(QRectF(x, base.y() - hgt / 2, bw, hgt), bw / 2, bw / 2)
         if self.tag and not self.bubble.isVisible() and self.scale > .9 and not self.flight:
             f = QFont(QApplication.font()); f.setPixelSize(11); f.setWeight(QFont.Weight.DemiBold); p.setFont(f)
             label = "Nebula"; w = QFontMetrics(f).horizontalAdvance(label) + 16
@@ -453,7 +507,7 @@ class Cursor(QWidget):
     def moveEvent(self, event):
         super().moveEvent(event)
         if self.bubble.isVisible(): self.place_bubble()
-    def message(self, text, after=None, persistent=False, hold=3000, badge="", step=""):
+    def message(self, text, after=None, persistent=False, hold=3000, badge="", step="", speak=None):
         self.typing.stop(); self.hold.stop(); self.fade.stop()
         self.after = after; self.out = False; self.full = text; self.count = 0; self.persistent = persistent; self.hold_ms = hold
         b = self.bubble; b.badge = badge; b.step = step; b.layout_for(text); b.shown = ""
@@ -468,7 +522,7 @@ class Cursor(QWidget):
             else: b.setWindowOpacity(1.0)
             self.typing.start()
         b.update(); self.update(); self.wake()
-        if self.say and not persistent: self.say(text)
+        if self.say and (not persistent if speak is None else speak): self.say(text)
     def hold_done(self):
         """Keep the bubble up until Nebula has finished saying it."""
         if self.saying and self.saying(): self.hold.start(120)
@@ -506,7 +560,8 @@ def icon_font():
         if name in fams: return name
     return None
 GLYPHS = dict(setting="", web="", windows="", calc="", app="", suggest="")
-LETTERS = dict(setting="⚙", web="⌕", windows="⌕", calc="=", app="▢", suggest="›")
+LETTERS = dict(setting="⚙", web="⌕", windows="⌕", calc="=", app="▢", suggest="›", agent="✦")
+GLYPHS["agent"] = "\uE99A"   # Segoe Fluent "Robot"
 
 
 class Results(QWidget):
@@ -888,7 +943,11 @@ class SearchBar(QWidget):
             self.popup.set_items(items)
             if not self.compact: self.popup.hide()
         else:
-            self.popup.set_items(search_results(q, self.apps))
+            items = search_results(q, self.apps)
+            ask = next((i for i, r in enumerate(items) if r.kind == "ask"), None)
+            if ask is not None and len(q) >= 12:   # longer requests can also run as a background agent
+                items.insert(ask + 1, Result("agent", q, "Run as a background agent · keeps working while you do", q))
+            self.popup.set_items(items[:7])
             if self.isVisible() and (self.entry.hasFocus() or self.compact):
                 self.place_popup()
                 if not self.popup.isVisible(): self.popup.show(); self.popup.raise_()
@@ -1053,6 +1112,26 @@ class Preferences(GlassDialog):
         s.addWidget(divider())
         self.actions = Toggle(c["actions"]); s.addWidget(setting_row("Click and type when I ask",
             "Only when a prompt asks (“click Save”, “type hi”). Esc stops it.", self.actions))
+        s.addWidget(divider())
+        self.autopilot = QSpinBox(); self.autopilot.setRange(0, 6); self.autopilot.setValue(c.get("autopilot", 3)); self.autopilot.setFixedWidth(70)
+        self.autopilot.setAccessibleName("Autopilot rounds"); self.autopilot.setEnabled(self.actions.isChecked()); self.actions.toggled.connect(self.autopilot.setEnabled)
+        s.addWidget(setting_row("Keep going until it's done", "After acting, Nebula looks again and continues for up to this many more rounds. 0 = one round only. Esc stops it.", self.autopilot))
+        s.addWidget(divider())
+        self.guide = Toggle(c.get("guide", True)); s.addWidget(setting_row("Walk me through it",
+            "For “how do I…” questions Nebula shows one step at a time on your screen, waits for you to do it, then shows the next.", self.guide))
+        s.addWidget(divider())
+        self.draw = Toggle(c.get("draw", True)); s.addWidget(setting_row("Draw on my screen",
+            "Circle, underline and point at things while explaining. Drawings are see-through to clicks and fade away.", self.draw))
+        s.addWidget(divider())
+        self.screens_mode = QComboBox(); self.screens_mode.setFixedWidth(190)
+        for code, name in (("focus", "Screen under my mouse"), ("all", "All my screens")): self.screens_mode.addItem(name, code)
+        self.screens_mode.setCurrentIndex(max(0, self.screens_mode.findData(c.get("screens", "focus"))))
+        s.addWidget(setting_row("Look at", "With several monitors, Nebula can see them all and point across screens (more data per request).", self.screens_mode))
+        s.addWidget(divider())
+        self.reply_style = QComboBox(); self.reply_style.setFixedWidth(150)
+        for code, name in (("brief", "Brief"), ("balanced", "Balanced"), ("detailed", "Detailed")): self.reply_style.addItem(name, code)
+        self.reply_style.setCurrentIndex(max(0, self.reply_style.findData(c.get("reply_style", "balanced"))))
+        s.addWidget(setting_row("Reply style", "How much Nebula says in each bubble.", self.reply_style))
         s = section("Tools")
         self.web = Toggle(c["web"]); s.addWidget(setting_row("Search the web", "Look things up and read pages when Nebula isn't sure or needs current info.", self.web))
         s.addWidget(divider())
@@ -1067,7 +1146,7 @@ class Preferences(GlassDialog):
         self.forget_btn.setEnabled(skills.count() > 0)
         s = section("Voice")
         self.voice = Toggle(c["voice"]); s.addWidget(setting_row("Talk to Nebula",
-            "Click the mic in the search bar or press Ctrl+Alt+V. Nebula listens only then, and stops when you pause.", self.voice))
+            "Hold Ctrl+Alt+V while you speak and let go to send, or tap it (or the mic) and Nebula stops when you pause. It listens only then.", self.voice))
         s.addWidget(divider())
         self.voice_send = Toggle(c["voice_send"]); s.addWidget(setting_row("Send when I stop talking", "Off: your words wait in the search bar so you can edit them first.", self.voice_send))
         s.addWidget(divider())
@@ -1075,6 +1154,12 @@ class Preferences(GlassDialog):
         for code, name in LANGUAGES: self.voice_lang.addItem(name, code)
         self.voice_lang.setCurrentIndex(max(0, self.voice_lang.findData(c["voice_lang"])))
         s.addWidget(setting_row("Language", "Auto-detect works for most people; picking yours is a little faster and more accurate.", self.voice_lang))
+        s.addWidget(divider())
+        self.dictation = Toggle(c.get("dictation", True)); s.addWidget(setting_row("Dictation",
+            "Hold Ctrl+Alt+D and speak to type into any app. Removes ums and understands “comma”, “question mark”, “new line” and a final “period”.", self.dictation))
+        s.addWidget(divider())
+        self.dictate_polish = Toggle(c.get("dictate_polish", False)); self.dictate_polish.setEnabled(self.dictation.isChecked()); self.dictation.toggled.connect(self.dictate_polish.setEnabled)
+        s.addWidget(setting_row("Polish my dictation", "Fix grammar and punctuation with your AI provider before typing. One small request each time.", self.dictate_polish))
         s.addWidget(divider())
         self.talk = QComboBox(); self.talk.setFixedWidth(190)
         for code, name in (("voice", "When I talk to it"), ("always", "Always"), ("off", "Off")): self.talk.addItem(name, code)
@@ -1149,12 +1234,56 @@ class Preferences(GlassDialog):
             control.setDisabled(self.reduce_motion.isChecked())
             self.reduce_motion.toggled.connect(control.setDisabled)
         s = section("Companion")
+        self.pet_home = QComboBox(); self.pet_home.setFixedWidth(190)
+        for code, name in (("bar", "In the search bar"), ("cursor", "Next to my cursor")): self.pet_home.addItem(name, code)
+        self.pet_home.setCurrentIndex(max(0, self.pet_home.findData(c.get("pet_home", "bar"))))
+        s.addWidget(setting_row("Where Nebula waits", "Next to your cursor, Nebula tags along as you move and is right there when you ask.", self.pet_home))
+        s.addWidget(divider())
         self.pet_return = Toggle(c.get("pet_return",True)); self.pet_return.setAccessibleName("Return companion to taskbar")
         s.addWidget(setting_row("Return to taskbar", "When off, Nebula stays on your desktop after a task.",self.pet_return))
         s.addWidget(divider())
         self.pet_linger = QSpinBox(); self.pet_linger.setRange(0,120); self.pet_linger.setSuffix(" s"); self.pet_linger.setValue(c.get("pet_linger",8)); self.pet_linger.setFixedWidth(85); self.pet_linger.setAccessibleName("Time to stay before returning")
         self.pet_linger.setEnabled(self.pet_return.isChecked()); self.pet_return.toggled.connect(self.pet_linger.setEnabled)
         s.addWidget(setting_row("Stay out for", "Extra time after the reply disappears.",self.pet_linger))
+        s = section("Memory and agents")
+        self.memory_toggle = Toggle(c.get("memory", True)); s.addWidget(setting_row("Remember things about me",
+            "Say “remember …” and Nebula keeps it, on this PC only. Never passwords or card numbers. Manage it in the hub.", self.memory_toggle))
+        s.addWidget(divider())
+        self.memory_auto = Toggle(c.get("memory_auto", True)); self.memory_auto.setEnabled(self.memory_toggle.isChecked()); self.memory_toggle.toggled.connect(self.memory_auto.setEnabled)
+        s.addWidget(setting_row("Pick things up as we talk", "Lets Nebula save a useful fact you mention, like your team's name or preferred units.", self.memory_auto))
+        s.addWidget(divider())
+        self.agent_notify = Toggle(c.get("agent_notify", True)); s.addWidget(setting_row("Tell me when agents finish",
+            "Nebula pops out with a short summary when a background agent or routine is done.", self.agent_notify))
+        s.addWidget(divider())
+        ws = QPushButton("Open"); ws.setObjectName("ghost"); ws.clicked.connect(self.open_workspace)
+        s.addWidget(setting_row("Agent workspace", "Reports, drafts and calendar files agents make go to Documents\\Nebula Agents.", ws))
+        s.addWidget(divider())
+        self.usage_warn = Toggle(c.get("usage_warn", True)); s.addWidget(setting_row("Usage heads-up",
+            "Warn me once a day when my provider's daily request limit is nearly used up.", self.usage_warn))
+        s = section("Apps")
+        from . import integrations
+        self.email_app = QComboBox(); self.email_app.setFixedWidth(190)
+        for code, name in integrations.EMAIL_APPS: self.email_app.addItem(name, code)
+        self.email_app.setCurrentIndex(max(0, self.email_app.findData(c.get("email_app", "default"))))
+        s.addWidget(setting_row("Email drafts open in", "Nebula writes the draft; you review and press Send yourself.", self.email_app))
+        s.addWidget(divider())
+        self.calendar_app = QComboBox(); self.calendar_app.setFixedWidth(190)
+        for code, name in integrations.CAL_APPS: self.calendar_app.addItem(name, code)
+        self.calendar_app.setCurrentIndex(max(0, self.calendar_app.findData(c.get("calendar_app", "default"))))
+        s.addWidget(setting_row("Events open in", "The default app opens an .ics file (Outlook, Calendar). Web calendars open a filled-in event to save.", self.calendar_app))
+        s.addWidget(divider())
+        self.notion_token = QLineEdit(); self.notion_token.setEchoMode(QLineEdit.EchoMode.Password); self.notion_token.setFixedWidth(220)
+        self.notion_token.setPlaceholderText("secret_… or ntn_…"); self.notion_saved = settings.get_key("notion"); self.notion_token.setText(self.notion_saved)
+        row = setting_row("Notion", "Optional. Create an internal integration at notion.so/my-integrations, share a page with it, and paste its token. Saved securely on this PC.", self.notion_token)
+        s.addWidget(row); s.addWidget(divider())
+        self.notion_parent = QLineEdit(c.get("notion_parent", "")); self.notion_parent.setFixedWidth(220); self.notion_parent.setPlaceholderText("Link to the shared page")
+        s.addWidget(setting_row("Notion page", "New pages from Nebula and its agents go inside this one.", self.notion_parent))
+        s = section("Privacy and data")
+        data = QPushButton("Open"); data.setObjectName("ghost"); data.clicked.connect(lambda: self.open_folder(settings.ROOT))
+        s.addWidget(setting_row("Your data", "Settings, memory, reminders, routines, notes and recent conversation are kept on this PC in one folder.", data))
+        s.addWidget(divider())
+        erase = QPushButton("Erase…"); erase.clicked.connect(self.erase)
+        s.addWidget(setting_row("Erase my data", "Forget memories, recent conversation, reminders, routines, notes, the agent list and learned skills. Files agents saved in Documents stay.", erase))
         s = section("Search bar")
         self.mode = QComboBox(); self.mode.addItems(["Adopt Windows Search", "Manual on taskbar", "Floating"]); self.mode.setFixedWidth(190)
         self.mode.setCurrentIndex(["auto", "manual", "floating"].index(c["mode"]))
@@ -1177,7 +1306,7 @@ class Preferences(GlassDialog):
         self.version_row = setting_row(f"Nebula Desk v{__version__}", "Settings and your API key are kept when updating.", self.check_btn); s.addWidget(self.version_row)
         if app.update: self.show_update(app.update)
         b = self.body; self.fit_height()
-        hint = QLabel("Win key search still works as usual · Ctrl+Alt+Space focuses Nebula"); hint.setObjectName("muted"); b.addWidget(hint)
+        hint = QLabel("Ctrl+Alt+Space ask · hold Ctrl+Alt+V talk · hold Ctrl+Alt+D dictate · Win key search works as usual"); hint.setObjectName("muted"); b.addWidget(hint)
         cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject)
         save = QPushButton("Save"); save.setObjectName("primary"); save.setDefault(True); save.clicked.connect(self.apply)
         b.addLayout(buttons(cancel, save))
@@ -1206,6 +1335,20 @@ class Preferences(GlassDialog):
         except Exception as e: warning("Couldn't change Windows Search", str(e))
     def pet_arrived(self):
         self.bar.companion_out=False; self.bar.absorb(); self.bar.refresh_status()
+    def open_folder(self, path):
+        from . import integrations
+        try: Path(path).mkdir(parents=True, exist_ok=True); integrations.open_path(path)
+        except Exception as e: warning("Couldn't open the folder", str(e))
+    def open_workspace(self):
+        from . import integrations
+        self.open_folder(integrations.workspace())
+    def erase(self):
+        if not question("Erase your Nebula data?", "This forgets memories, recent conversation, reminders, routines, notes, the agent list and learned skills. "
+                        "Settings, API keys and files agents saved in Documents stay. This can't be undone.", "Erase"): return
+        try: self.app.erase_data()
+        except Exception as e: warning("Couldn't erase everything", str(e)); return
+        self.skill_row.findChildren(QLabel)[1].setText(self.skills_note()); self.forget_btn.setEnabled(False)
+        warning("Erased", "Nebula has forgotten your data on this PC.")
     # -------------------------------------------------------- providers ---
     def find(self, pid): return next(p for p in self.profiles if p.id == pid)
     def key_for(self, pid):
@@ -1349,7 +1492,18 @@ class Preferences(GlassDialog):
                      mode=["auto", "manual", "floating"][self.mode.currentIndex()], startup=self.start.isChecked(), updates=self.updates.isChecked(),
                      web=self.web.isChecked(), controls=self.controls.isChecked(), learn=self.learn.isChecked(),
                      voice=self.voice.isChecked(), voice_send=self.voice_send.isChecked(), voice_lang=self.voice_lang.currentData() or "",
-                     talk=self.talk.currentData() or "voice", tts_voice=self.tts_voice.currentData() or "", tts_rate=self.tts_rate.value())
+                     talk=self.talk.currentData() or "voice", tts_voice=self.tts_voice.currentData() or "", tts_rate=self.tts_rate.value(),
+                     autopilot=self.autopilot.value(), guide=self.guide.isChecked(), draw=self.draw.isChecked(), screens=self.screens_mode.currentData() or "focus",
+                     reply_style=self.reply_style.currentData() or "balanced", dictation=self.dictation.isChecked(), dictate_polish=self.dictate_polish.isChecked(),
+                     pet_home=self.pet_home.currentData() or "bar", memory=self.memory_toggle.isChecked(), memory_auto=self.memory_auto.isChecked(),
+                     agent_notify=self.agent_notify.isChecked(), usage_warn=self.usage_warn.isChecked(), email_app=self.email_app.currentData() or "default",
+                     calendar_app=self.calendar_app.currentData() or "default")
+            from . import integrations
+            parent = self.notion_parent.text().strip()
+            if parent and not integrations.notion_id(parent): raise ValueError("Notion page: paste the link to a Notion page (or its 32-character ID).")
+            c["notion_parent"] = parent[:300]
+            token = self.notion_token.text().strip()
+            if token != self.notion_saved: settings.set_key(token, "notion")
             for pid, k in self.keys.items():
                 if k != self.saved_keys.get(pid, settings.get_key(pid)): settings.set_key(k, pid)
             settings.startup(c["startup"]); settings.save(c)
@@ -1375,16 +1529,29 @@ class Controller(QObject):
         natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
         self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
         self.update = None; self.updating = False; self.notified_version = ""
+        # Walkthroughs, autopilot, drawing, memory, reminders and background agents.
+        self.capture_rects = []; self.capture_screens = []; self.guide = None; self.guide_wait = None; self.auto = None; self.plan_done = None
+        self.guide_wish = 0; self.round_acted = False; self.acted_step = None; self.round_screen = False; self.pending = ""; self.target_fg = None; self.allow = False
+        self.apps_allowed = (); self.round_n = 0; self.last_step = ""; self.hub = None; self.usage_warned = {}
+        self.voice_mode = "ask"; self.voice_hold = threading.Event(); self.hold_vk = None; self.hold_since = 0.0; self.dictate_target = None
+        self.memory = MEMORY; self.reminders = REMINDERS; self.routines = ROUTINES; self.notes_path = integrations.NOTES
+        self.history = load_history()
+        self.agents = Agents(self.api, lambda: self.cfg, lambda job, event: self.bridge.agent_event.emit(job.id, event))
+        self.sketch = Sketchbook(self.cfg)
         self.cursor = Cursor(self.cfg)
         self.cursor.home = True   # Nebula starts tucked into the search bar
-        self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result); self.bar.mic.clicked.connect(self.voice)
+        self.bar = SearchBar(self.cfg); self.bar.sent.connect(self.submit); self.bar.chosen.connect(self.run_result); self.bar.mic.clicked.connect(lambda: self.voice())
         self.bar.reposition(); self.bar.flash_pet()
         self.refresh_pet()
         self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip(f"Nebula Desk {__version__}")
         m = self.menu = QMenu(); m.setWindowFlag(F.FramelessWindowHint, True); m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(STYLE)
         m.addAction("Ask Nebula\tCtrl+Alt+Space", self.focus_input)
-        m.addAction("Talk to Nebula\tCtrl+Alt+V", self.voice)
+        m.addAction("Talk to Nebula\tHold Ctrl+Alt+V", lambda: self.voice())
+        m.addAction("Dictate into any app\tHold Ctrl+Alt+D", lambda: self.dictate())
         self.stop_action = m.addAction("Stop\tEsc", self.abort); self.stop_action.setEnabled(False)
+        m.addSeparator()
+        self.hub_action = m.addAction("Agents and routines…", lambda: self.open_hub("Agents"))
+        m.addAction("Reminders, notes and memory…", lambda: self.open_hub("Reminders"))
         m.addSeparator()
         self.vision = m.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.triggered.connect(self.toggle_vision)
         self.act_toggle = m.addAction("Click and type when asked"); self.act_toggle.setCheckable(True); self.act_toggle.triggered.connect(self.toggle_actions)
@@ -1393,7 +1560,8 @@ class Controller(QObject):
         m.addSeparator()
         m.addAction("♥ Companion home…", self.open_pet)
         self.pet_toggle = m.addAction("Pet appearance"); self.pet_toggle.setCheckable(True); self.pet_toggle.setChecked(self.cfg.get("pet_mode",True)); self.pet_toggle.triggered.connect(self.set_pet_mode)
-        m.addAction("Last reply / code", self.show_code); m.addAction("Show demo", self.demo)
+        self.follow_action = m.addAction("Follow my cursor"); self.follow_action.setCheckable(True); self.follow_action.triggered.connect(self.set_follow_mode)
+        m.addAction("Last reply / code", self.show_code); m.addAction("Take the tour", self.tour)
         m.addAction("Show / hide overlays", self.toggle); m.addAction("Settings…", self.open_settings)
         self.update_action = m.addAction("Check for updates", lambda: self.check_updates(manual=True))
         m.addSeparator()
@@ -1403,22 +1571,29 @@ class Controller(QObject):
         self.tray.show(); self.sync_menu()
         self.fallback_notified = False
         b = self.bridge
-        b.result.connect(self.receive); b.progress.connect(self.progress); b.voice_level.connect(self.voice_level); b.voice_state.connect(self.bar.set_listening); b.voice_text.connect(self.voice_text); b.voice_failed.connect(self.voice_failed); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
+        b.result.connect(self.receive); b.progress.connect(self.progress); b.voice_level.connect(self.voice_level); b.voice_state.connect(self.voice_state); b.voice_text.connect(self.voice_text); b.voice_failed.connect(self.voice_failed); b.failed.connect(self.error); b.limited.connect(self.limited); b.discovered.connect(self.found)
         b.apps.connect(self.got_apps); b.acted.connect(self.action_done); b.round_event.connect(self.round_event)
         b.update_found.connect(self.update_found); b.update_progress.connect(self.update_progress); b.update_ready.connect(self.update_ready)
         b.voice_dl_progress.connect(self.voice_dl_progress); b.voice_dl_done.connect(self.voice_downloaded)
+        b.agent_event.connect(self.agent_event); b.dictated.connect(self.dictated); b.notice.connect(self.notice)
         self.fast = QTimer(self); self.fast.timeout.connect(self.frame); self.fast.start(16)
+        self.schedule_timer = QTimer(self); self.schedule_timer.timeout.connect(self.check_schedules); self.schedule_timer.start(10000)
+        QTimer.singleShot(4000, self.check_schedules)
         self.timer = QTimer(self); self.timer.timeout.connect(self.layout); self.timer.start(250)
         self.discovery = QTimer(self); self.discovery.timeout.connect(self.discover); self.discovery.start(2500); self.discover()
         self.index_timer = QTimer(self); self.index_timer.timeout.connect(self.index_apps); self.index_timer.start(15 * 60 * 1000); self.index_apps()
         self.update_timer = QTimer(self); self.update_timer.timeout.connect(self.check_updates); self.update_timer.start(6 * 3600 * 1000)
         QTimer.singleShot(20000, self.check_updates)
-        self.hotkey = Hotkey({windows.HOTKEY_ASK: self.focus_input, windows.HOTKEY_VOICE: self.voice}); qt.installNativeEventFilter(self.hotkey)
+        self.hotkey = Hotkey({windows.HOTKEY_ASK: self.focus_input, windows.HOTKEY_VOICE: lambda: self.voice(hold=windows.VK_V),
+                              windows.HOTKEY_DICTATE: lambda: self.dictate(hold=windows.VK_D)}); qt.installNativeEventFilter(self.hotkey)
         self.hotkey_ok = windows.register(self.bar.winId()) if windows.WIN else False
-        self.voice_key_ok = windows.register(self.bar.winId(), windows.HOTKEY_VOICE, 0x56) if windows.WIN else False
+        self.voice_key_ok = windows.register(self.bar.winId(), windows.HOTKEY_VOICE, windows.VK_V) if windows.WIN else False
+        self.dictate_key_ok = windows.register(self.bar.winId(), windows.HOTKEY_DICTATE, windows.VK_D) if windows.WIN else False
+        QTimer.singleShot(1500, self.first_run)
         if not self.api().ready(): QTimer.singleShot(400, lambda: self.tray.showMessage("Welcome to Nebula Desk", "Right-click the tray icon → Settings to add an API key (Groq's is free). It's saved securely on this PC.", brand.app_icon()))
     def sync_menu(self):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
+        self.follow_action.setChecked(self.cfg.get("pet_home") == "cursor")
     def activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger: self.open_pet()
 
@@ -1453,7 +1628,33 @@ class Controller(QObject):
     def apply_pet_presence(self):
         if self.busy or self.hidden or self.listening or self.capturing: return
         self.pet_return_timer.stop()
+        if self.cfg.get("pet_home") == "cursor": self.companion_follow(); return
+        self.cursor.set_follow(None)
         if self.cursor.isVisible() and not self.cursor.home and not self.cursor.bubble.isVisible(): self.retreat()
+    def following(self): return self.cfg.get("pet_home") == "cursor"
+    def set_follow_mode(self, yes):
+        self.cfg["pet_home"] = "cursor" if yes else "bar"
+        try: settings.save(self.cfg)
+        except OSError: pass
+        self.sync_menu(); self.apply_pet_presence()
+        if not yes and not self.busy and self.cursor.isVisible() and not self.cursor.home: self.return_pet_now(force=True)
+    def cancel_homecoming(self):
+        """Stop a flight back into the bar, so the companion doesn't vanish on landing."""
+        c = self.cursor
+        if c.flight and c.flight.get("home"):
+            c.reset_motion(); c.scale = 1.0; c.spin = 0.0; c.home = False; c.wake(); c.update()
+    def cursor_spot(self):
+        """Where Nebula sits next to the mouse: below-right, flipping near screen edges."""
+        pos = QCursor.pos(); scr = QGuiApplication.screenAt(pos) or self.qt.primaryScreen(); g = scr.availableGeometry()
+        x, y = follow_target((pos.x(), pos.y()), (g.x(), g.y(), g.width(), g.height()), (24, 26), (60, 50))
+        return QPointF(x, y)
+    def companion_follow(self):
+        """'Next to my cursor' mode: Nebula tags along with the mouse while idle."""
+        if not self.cfg.get("pet_home") == "cursor" or self.busy or self.hidden or self.capturing or self.shell_open: return False
+        c = self.cursor; self.pet_return_timer.stop(); c.pet_mood = ""; self.cancel_homecoming()
+        if c.home or not c.isVisible():
+            self.bar.companion_out = True; self.bar.refresh_status(); c.spawn(self.cursor_spot())
+        c.set_follow(self.cursor_spot); return True
     def pet_care(self,kind):
         if self.busy or self.hidden or self.listening or self.capturing: return "Let me finish what I am doing first."
         if not self.cfg.get("pet_mode",True): self.set_pet_mode(True)
@@ -1476,9 +1677,20 @@ class Controller(QObject):
 
     # ------------------------------------------------------------ loops ---
     def frame(self):
-        """16 ms: follow taskbar slides; Esc stops actions."""
-        if (self.acting or self.bar.retrying) and windows.escape_down(): self.abort("Stopped. You pressed Esc.")
+        """16 ms: follow taskbar slides; Esc stops actions, walkthroughs and autopilot;
+        watch hold-to-talk keys and the user's clicks during a walkthrough."""
+        if self.busy and (self.acting or self.bar.retrying or self.guide or self.auto) and windows.escape_down():
+            self.abort("Okay, I stopped the walkthrough." if self.guide else "Stopped. You pressed Esc.")
         if self.listening and windows.escape_down(): self.voice_cancel = True; self.voice_stop.set()
+        if self.listening and self.hold_vk and not windows.key_down(self.hold_vk):
+            # Let go of the hotkey: a quick tap keeps listening until a pause; a hold sends now.
+            if time.monotonic() - self.hold_since >= .35: self.voice_stop.set()
+            self.hold_vk = None; self.voice_hold.clear()
+        if self.guide_wait: self.watch_user()
+        c = self.cursor
+        if c.follow and self.cfg.get("reduce_motion") and c.isVisible() and not c.home and not c.flight:
+            spot = c.follow()
+            if spot is not None and spot.toPoint() != c.tip(): c.place(spot)
         if self.talking and not self.busy and self.speaker.speaking() and windows.escape_down(): self.speaker.stop()
         fg = windows.foreground_raw()
         if fg != self.last_fg: self.last_fg = fg; self.check_shell()   # react to Start or a snip within a frame
@@ -1537,7 +1749,10 @@ class Controller(QObject):
     # ------------------------------------------------ Nebula comes & goes ---
     def home(self): return QPointF(self.bar.home_point())
     def hover_point(self):
-        """Just above (or below) the bar, where Nebula waits while thinking."""
+        """Just above (or below) the bar, where Nebula waits while thinking
+        (or beside the mouse, when it lives next to the cursor)."""
+        if self.cfg.get("pet_home") == "cursor" or self.voice_mode == "dictate" and self.listening:
+            p = self.cursor_spot(); return QPoint(int(p.x()), int(p.y()))
         h = self.bar.home_point(); scr = QGuiApplication.screenAt(h) or self.qt.primaryScreen(); g = scr.availableGeometry()
         below = h.y() < g.center().y()
         x = max(g.left() + 40, min(g.right() - 340, h.x() + 30)); y = h.y() + (96 if below else -116)
@@ -1549,14 +1764,17 @@ class Controller(QObject):
         self.bar.companion_out=True; self.bar.refresh_status()
         if c.flight and c.flight.get("home"):
             c.reset_motion(); c.scale=1.0; c.spin=0.0; c.home=False; c.wake(); c.update()
+        c.set_follow(None)
         if c.home or not c.isVisible():
-            self.bar.absorb(); c.spawn(self.bar.home_point(), then)
+            if self.cfg.get("pet_home") == "cursor": c.spawn(self.cursor_spot(), then)
+            else: self.bar.absorb(); c.spawn(self.bar.home_point(), then)
         else: then()
     def retreat(self):
         """Leave the pet on screen after the speech card has gone."""
         if self.busy or self.hidden: return
         self.talk_mode(False)
         self.pet_return_timer.stop()
+        if self.cfg.get("pet_home") == "cursor": self.companion_follow(); return
         if not self.cursor.isVisible() or self.cursor.home: return
         if self.cfg.get("pet_mode",True):
             self.cursor.pet_mood="happy"; self.cursor.update()
@@ -1570,7 +1788,8 @@ class Controller(QObject):
             return
         if not force and not self.cfg.get("pet_return",True): return
         self.pet_return_timer.stop()
-        self.cursor.pet_mood=""; self.cursor.go_home(self.home,self.pet_arrived)
+        if self.cfg.get("pet_home") == "cursor" and not force: self.companion_follow(); return
+        self.cursor.set_follow(None); self.cursor.pet_mood=""; self.cursor.go_home(self.home,self.pet_arrived)
     # -------------------------------------------------------- providers ---
     def load_provider(self):
         """Profiles from settings and the active one's key."""
@@ -1621,54 +1840,110 @@ class Controller(QObject):
         if self.hidden: self.hidden = False; self.bar.state = None
         self.bar.reposition(); self.bar.focus_input()
     # ------------------------------------------------------------ voice ---
-    def voice(self):
-        """Click the mic (or Ctrl+Alt+V) to talk; click again, pause, or Esc to
-        finish. Audio is recorded only while listening and sent to Groq Whisper."""
+    def voice(self, hold=None):
+        """Talk to Nebula. Hold Ctrl+Alt+V while speaking and let go to send, or
+        tap it (or click the mic) and Nebula stops when you pause; tap again or
+        Esc to finish. Audio is recorded only while listening."""
+        self.listen("ask", hold)
+    def dictate(self, hold=None):
+        """Hold Ctrl+Alt+D and speak: Nebula types what you said into the app
+        you're in. Nothing goes to the assistant; text is only transcribed."""
+        if self.listening: self.voice_stop.set(); return
+        if not self.cfg.get("dictation", True): self.toast("Dictation is off. Turn it on in Settings → Voice."); return
+        target = windows.foreground() if windows.WIN else None
+        if windows.WIN and not target:
+            self.toast("Click into the app you want to type in, then hold Ctrl+Alt+D and speak."); return
+        self.dictate_target = target; self.listen("dictate", hold)
+    def listen(self, mode, hold=None):
         if self.listening: self.voice_stop.set(); return   # second press: finish now
         self.speaker.stop()                                 # never record Nebula's own voice
         if self.busy or self.capturing: return
-        usage.begin()
-        if not self.cfg.get("voice", True): self.toast("Voice input is off. Turn it on in Settings → Voice."); return
+        if mode == "ask": usage.begin()
+        if not self.cfg.get("voice", True) and mode == "ask": self.toast("Voice input is off. Turn it on in Settings → Voice."); return
         stt = self.stt_api()
         if not stt: self.toast(f"Voice input needs a Groq or OpenAI key ({self.api().name} can't transcribe speech). Add one in Settings → AI provider."); return
-        if self.cfg.get("talk", "voice") != "off": self.speaker.warm()   # load the voice while the user talks
+        if mode == "ask" and self.cfg.get("talk", "voice") != "off": self.speaker.warm()   # load the voice while the user talks
         if self.hidden: self.hidden = False; self.bar.state = None; self.layout()
-        self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.bar.set_listening("listening"); self.bar.flash_pet()
-        lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop
+        self.voice_mode = mode; self.hold_vk = hold; self.hold_since = time.monotonic()
+        if hold: self.voice_hold.set()
+        else: self.voice_hold.clear()
+        self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.pet_return_timer.stop()
+        if mode == "ask": self.bar.set_listening("listening"); self.bar.flash_pet()
+        # The companion comes to the mouse and shows a live waveform while it listens.
+        c = self.cursor; c.clear(); c.set_state("listening"); self.cancel_homecoming()
+        if c.home or not c.isVisible():
+            self.bar.companion_out = True; self.bar.refresh_status(); c.spawn(self.cursor_spot())
+        c.set_follow(self.cursor_spot)
+        lang = self.cfg.get("voice_lang") or None; b = self.bridge; stop = self.voice_stop; held = self.voice_hold
+        polish = bool(mode == "dictate" and self.cfg.get("dictate_polish")); api = self.api(); target = self.dictate_target
         def work():
             from .core import VoiceGate, pcm_rms, wav_bytes
-            mic = None; gate = VoiceGate(); pcm = bytearray()
+            gate = VoiceGate(end=2.2, limit=120.0) if mode == "dictate" else VoiceGate()
+            mic = None; pcm = bytearray(); secs = 0.0; deliver = b.voice_text.emit if mode == "ask" else (lambda t: b.dictated.emit(t, ""))
+            fail = b.voice_failed.emit if mode == "ask" else (lambda m: b.dictated.emit("", m))
             try:
                 mic = windows.Microphone(); mic.start()
                 state = "waiting"
-                while not stop.is_set() and state not in ("done", "silent"):
+                # While the hotkey is held, keep recording through pauses (up to two minutes).
+                while not stop.is_set() and (held.is_set() and secs < 120 or state not in ("done", "silent")):
                     for chunk in mic.read():
-                        pcm += chunk; rms = pcm_rms(chunk); state = gate.feed(rms, len(chunk) / 32000)
+                        pcm += chunk; secs += len(chunk) / 32000; rms = pcm_rms(chunk); state = gate.feed(rms, len(chunk) / 32000)
                         b.voice_level.emit(gate.level(rms))
                     time.sleep(.03)
                 mic.stop(); mic = None
-                if self.voice_cancel: b.voice_text.emit(""); return
-                if not gate.spoke and state == "silent":
-                    b.voice_failed.emit("I didn't hear anything. Check your microphone, or Settings → Privacy & security → Microphone."); return
-                if len(pcm) < 16000: b.voice_text.emit(""); return   # under half a second: treat as cancelled
+                if self.voice_cancel: deliver(""); return
+                if not gate.spoke and (state == "silent" or hold):
+                    fail("I didn't hear anything. Check your microphone, or Settings → Privacy & security → Microphone."); return
+                if len(pcm) < 16000: deliver(""); return   # under half a second: treat as cancelled
                 b.voice_state.emit("transcribing")
-                b.voice_text.emit(self.agent.transcribe(stt, wav_bytes(bytes(pcm)), lang))
-            except RateLimited as e: b.voice_failed.emit(f"{stt.name}'s limit is used up. Try again in {fmt_wait(e.wait)}.")
-            except Exception as e: b.voice_failed.emit(str(e)[:300] or "Voice input failed.")
+                text = self.agent.transcribe(stt, wav_bytes(bytes(pcm)), lang)
+                if mode == "ask": deliver(text); return
+                text = clean_dictation(text)
+                if text and polish:
+                    try: text = self.agent.polish(api, text)
+                    except Exception: pass   # type what was said rather than nothing
+                if not text: deliver(""); return
+                if not windows.WIN: deliver(text); return
+                windows.wait_keys_up()   # Ctrl/Alt still held would turn letters into shortcuts
+                try:
+                    windows.type_text(text, stop=windows.escape_down, target=target)
+                    b.dictated.emit(text, "")
+                except Exception as e: b.dictated.emit(text, "!" + (str(e)[:200] or "Typing failed."))
+            except RateLimited as e: fail(f"{stt.name}'s limit is used up. Try again in {fmt_wait(e.wait)}.")
+            except Exception as e: fail(str(e)[:300] or "Voice input failed.")
             finally:
                 if mic: mic.stop()
         threading.Thread(target=work, daemon=True).start()
     def voice_level(self, level):
-        if self.listening and self.bar.listening == "listening": self.bar.mic.set_state("listening", level)
+        if not self.listening: return
+        if self.bar.listening == "listening": self.bar.mic.set_state("listening", level)
+        self.cursor.listen(level)
+    def voice_state(self, state):
+        if self.voice_mode == "ask": self.bar.set_listening(state)
+        if state == "transcribing": self.cursor.set_state("thinking")
+    def stop_listening_ui(self):
+        self.listening = False; self.hold_vk = None; self.voice_hold.clear(); self.bar.set_listening("")
+        self.cursor.set_follow(None); self.cursor.set_state("idle")
+    def dictated(self, text, err):
+        """Dictation finished: typed, or (if the window changed) left on the clipboard."""
+        self.stop_listening_ui(); self.dictate_target = None
+        if err.startswith("!"):
+            self.qt.clipboard().setText(text); self.toast(err[1:] + " Your words are on the clipboard: press Ctrl+V to paste them.", hold=3800); return
+        if err: self.toast(err, hold=3400); return
+        if text and not windows.WIN: self.qt.clipboard().setText(text); self.toast("Copied what you said.")
+        if not self.busy and self.cursor.isVisible() and not self.cursor.home:
+            if text and not self.cfg.get("reduce_motion"): self.cursor.burst(self.cursor.tipf, 8, 120)
+            self.retreat()
     def voice_text(self, text):
-        self.listening = False; self.bar.set_listening("")
+        self.stop_listening_ui()
         if not text:
             if not self.busy and self.cursor.isVisible() and not self.cursor.home: self.retreat()
             return
         self.via_voice = True; self.bar.reposition(); self.bar.focus_input(); self.bar.entry.setText(text)
         if self.cfg.get("voice_send", True): QTimer.singleShot(150, self.bar.submit)   # same routing as typing + Enter
+        elif not self.busy and self.cursor.isVisible() and not self.cursor.home: self.retreat()
     def voice_failed(self, msg):
-        self.listening = False; self.bar.set_listening(""); self.talk_mode(True); self.toast(msg, hold=3600)
+        self.stop_listening_ui(); self.talk_mode(True); self.toast(msg, hold=3600)
     def run_result(self, r):
         self.talk_mode(self.via_voice); self.via_voice = False
         try:
@@ -1676,6 +1951,9 @@ class Controller(QObject):
             elif r.kind == "setting": windows.open_uri(r.payload); self.toast(f"Opening {r.title} settings")
             elif r.kind == "calc": self.qt.clipboard().setText(str(r.payload).replace(",", "")); self.toast(f"{r.subtitle} = {r.payload}  ·  copied")
             elif r.kind == "web": QDesktopServices.openUrl(QUrl("https://www.bing.com/search?q=" + quote_plus(r.payload)))
+            elif r.kind == "agent":
+                err = self.start_agent(r.payload)
+                self.toast(err or "On it in the background. I'll tell you when it's done.", hold=2400 if not err else 3200)
             elif r.kind == "windows":
                 self.bar.entry.clearFocus(); self.bar.popup.hide()
                 threading.Thread(target=windows.open_native_search, args=(r.payload,), daemon=True).start()
@@ -1700,14 +1978,16 @@ class Controller(QObject):
         if self.busy: return
         self.hidden = not self.hidden
         if self.hidden:
-            self.pet_return_timer.stop(); self.cursor.clear(); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home = True; self.bar.companion_out=False; self.bar.refresh_status(); self.bar.hide(); self.bar.popup.hide()
+            self.pet_return_timer.stop(); self.cursor.clear(); self.cursor.set_follow(None); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home = True; self.bar.companion_out=False; self.bar.refresh_status(); self.bar.hide(); self.bar.popup.hide()
+            self.sketch.hide_now()
             if self.pet_dialog: self.pet_dialog.hide()
-        else: self.bar.state = None; self.layout()
+        else: self.bar.state = None; self.layout(); self.companion_follow()
 
     # -------------------------------------------------------- AI round ---
     def submit(self, prompt):
         if self.busy or self.listening: return
         self.pet_return_timer.stop()
+        if self.local_command(prompt): return
         local=smalltalk_reply(prompt)
         if not local and not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return
         if not self.via_voice: usage.begin()
@@ -1715,14 +1995,19 @@ class Controller(QObject):
         if self.talking: self.speaker.warm()
         self.round_cancel.set(); self.round_cancel=threading.Event(); self.round_id+=1; self.round_active=True; self.round_retried=False
         self.pending=prompt; self.steps=[]; self.box=None; self.busy=True; self.bar.busy(True); self.cursor.clear(); self.capture_rect=None; self.stop_action.setEnabled(True)
+        self.sketch.clear(); self.capture_rects=[]; self.round_n=1; self.plan_done=None; self.guide=None; self.guide_wait=None; self.auto=None
         self.round_policy=request_policy(prompt,self.history)
         self.allow=bool(self.cfg["actions"] and wants_action(prompt)); self.target_fg=self.prev_fg
-        self.capture_screen=QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen()
+        if self.allow and self.cfg.get("autopilot",3)>0: self.auto=dict(goal=prompt,actions_done=[])
+        self.guide_wish=wants_guide(prompt) if self.cfg.get("guide",True) and self.cfg["screen"] and not self.allow else 0
+        self.apps_allowed=app_intents(prompt)
+        self.capture_screens=self.capture_targets(); self.capture_screen=self.capture_screens[0]
         if local:
-            self.allow=False
+            self.allow=False; self.auto=None; self.guide_wish=0
             self.receive(Plan((Step(local),)), "Local companion", ""); return
         self.status="Thinking…"; self.hovering=False
         screen,_,_=self.round_policy
+        if self.guide_wish==2: screen=True   # "walk me through…" always needs to see the screen
         if screen is None and (self.cfg["screen"] or self.cfg["controls"]):
             token=self.round_id; cancel=self.round_cancel; api=self.api(); hist=tuple(self.history)
             self.show_thinking()
@@ -1767,30 +2052,56 @@ class Controller(QObject):
             if not self.busy or self.steps: return
             self.hovering=True; self.cursor.set_state("thinking"); self.cursor.message(self.status,persistent=True)
         self.out(lambda:(self.cursor.set_state("thinking"),self.cursor.go(self.hover_point(),thinking)))
+    def capture_targets(self):
+        """Screens to look at: the one under the mouse first, then (if chosen) the others."""
+        first=QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen()
+        if self.cfg.get("screens")!="all": return [first]
+        return [first]+[sc for sc in QGuiApplication.screens() if sc is not first][:3]
     def route_ready(self,screen):
         if not self.busy or self.round_cancel.is_set(): return
         self.round_screen=bool(screen)
+        if self.guide_wish and screen and self.cfg["screen"] and not self.guide:
+            self.guide=dict(goal=self.pending,done_steps=[])   # a how-to about the screen becomes a walkthrough
         if screen and self.cfg["screen"]:
             self.capturing=True
-            self.cursor.clear(); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home=True; self.cursor.bubble.hide(); self.bar.popup.hide()
+            self.cursor.clear(); self.cursor.set_follow(None); self.cursor.reset_motion(); self.cursor.hide(); self.cursor.home=True; self.cursor.bubble.hide(); self.bar.popup.hide()
+            self.sketch.hide_now()   # never photograph Nebula's own drawings
             token=self.round_id
             QTimer.singleShot(180,lambda:self.capture(self.pending) if token==self.round_id and self.busy and not self.round_cancel.is_set() else None)
         else: self.request(self.pending,None)
     def capture(self,prompt):
         try:
-            s=self.capture_screen; g=s.geometry(); self.capture_rect=(g.x(),g.y(),g.width(),g.height()); self.capture_dpr=s.devicePixelRatio()
-            pix=s.grabWindow(0)
-            if pix.isNull(): raise RuntimeError("Screen capture unavailable")
-            buf=QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not pix.save(buf,"PNG"): raise RuntimeError("Screenshot encoding failed")
-            raw=bytes(buf.data()); buf.close()
+            shots=[]; rects=[]
+            for i,sc in enumerate(self.capture_screens or [self.capture_screen]):
+                g=sc.geometry(); pix=sc.grabWindow(0)
+                if pix.isNull():
+                    if i==0: raise RuntimeError("Screen capture unavailable")
+                    continue
+                buf=QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                # The mouse's screen stays lossless for text detection; the others are only looked at.
+                if not (pix.save(buf,"PNG") if i==0 else pix.save(buf,"JPG",90)):
+                    if i==0: raise RuntimeError("Screenshot encoding failed")
+                    continue
+                shots.append(bytes(buf.data())); buf.close(); rects.append((g.x(),g.y(),g.width(),g.height(),sc.devicePixelRatio()))
+            self.capture_rects=rects; self.capture_rect=rects[0][:4]; self.capture_dpr=rects[0][4]
+            raw=shots if len(shots)>1 else shots[0]
         except Exception as e:
             self.capturing=False; self.layout(); self.error(str(e)); return
         self.capturing=False; self.layout(); self.request(prompt,raw)
+    def round_extra(self,prompt):
+        """More context for this request: memories, walkthrough or autopilot progress, apps, reply style."""
+        c=self.cfg; extra=dict(reply_style=c.get("reply_style","balanced"),spoken=self.talking,memory_on=bool(c.get("memory",True) and c.get("memory_auto",True)))
+        if c.get("memory",True):
+            try: extra["memories"]=self.memory.recall(prompt)
+            except Exception: pass
+        if self.guide: extra["guide"]=dict(goal=self.guide["goal"],done_steps=self.guide["done_steps"][-10:],step_number=len(self.guide["done_steps"])+1)
+        if self.auto: extra["autopilot"]=dict(goal=self.auto["goal"],round=self.round_n,max_rounds=1+c.get("autopilot",3),actions_done=self.auto["actions_done"][-20:])
+        if self.apps_allowed: extra["apps_allowed"]=list(self.apps_allowed)
+        return extra
     def request(self,prompt,raw):
-        self.pending=prompt; self.status="Looking at your screen…" if raw else "Thinking…"; self.hovering=False
+        self.pending=prompt; self.status=("Checking your screen…" if self.round_n>1 else "Looking at your screen…") if raw else "Thinking…"; self.hovering=False
         self.show_thinking()
-        api=self.api(); hist=tuple(self.history); ocr=self.cfg["ocr"]; allow=self.allow
+        api=self.api(); hist=tuple(self.history); ocr=self.cfg["ocr"]; allow=self.allow; extra=self.round_extra(prompt)
         _,web,controls=self.round_policy
         app_context=bool(self.round_screen and controls)
         use_web=bool(web and self.cfg["web"]); use_controls=bool(app_context and self.cfg["controls"]); learn=bool(app_context and self.cfg["learn"])
@@ -1802,7 +2113,7 @@ class Controller(QObject):
             try:
                 with retry_scope(cancel,notify):
                     box=Toolbox(api,fg,web=use_web,controls=use_controls,learn=learn,progress=progress) if use_web or use_controls or learn else None
-                    plan,model,note=self.agent.ask(api,prompt,raw,hist,ocr,allow,box)
+                    plan,model,note=self.agent.ask(api,prompt,raw,hist,ocr,allow,box,extra)
                 if not cancel.is_set(): self.emit_round(token,"result",(plan,model,note,box))
             except RequestCancelled: pass
             except RateLimited as e: self.emit_round(token,"limit",e.wait)
@@ -1815,12 +2126,19 @@ class Controller(QObject):
         if self.hovering: self.cursor.message(text, persistent=True)
     def receive(self, plan, model, note):
         if not self.busy: return   # stopped while waiting
-        self.round_active=False
-        self.cursor.clear(); self.last_reply = "\n\n".join(s.text for s in plan.steps); self.last_code = plan.code; self.steps = list(plan.steps)
+        self.round_active=False; self.plan_done=plan.done
+        if self.guide and plan.done is None: self.plan_done = False   # a walkthrough goes on until the model says it's done
+        steps = list(plan.steps)
+        if self.guide and plan.done is not True: steps = steps[:1]   # a walkthrough shows one step at a time
+        self.cursor.clear(); self.last_reply = "\n\n".join(s.text for s in steps); self.last_code = plan.code; self.steps = steps
         if plan.sources: self.last_reply += "\n\nSources:\n" + "\n".join("• " + u for u in plan.sources)
-        self.total = len(self.steps); self.clicked = False
-        self.history = (self.history + [dict(user=self.pending, assistant=self.last_reply[:1200])])[-4:]
-        cost = usage.summary(); self.last_model = model
+        self.total = len(self.steps); self.clicked = False; self.round_acted = False
+        turn = dict(user=self.pending, assistant=self.last_reply[:1200])
+        if self.round_n > 1 and self.history: self.history[-1] = turn          # later rounds of one walkthrough/autopilot
+        else: self.history = (self.history + [turn])[-6:]
+        save_history(self.history)
+        self.apply_apps(plan.apps); self.learn_facts(plan.memory)
+        cost = usage.summary(); self.last_model = model; self.usage_heads_up(model)
         if cost: self.last_reply += "\n\n" + cost
         left = usage.left(model)
         self.tray.setToolTip("Nebula Desk · " + model + (f"\n{left}" if left else ""))
@@ -1830,22 +2148,57 @@ class Controller(QObject):
     def play(self):
         if not self.busy: return
         if not self.steps:
+            if self.continue_rounds(): return
             if self.box: self.box.commit(); self.box = None   # it worked: keep what Nebula learned
             if hasattr(self,"pet") and self.cfg.get("pet_mode",True) and self.last_model!="Local companion":
                 old=self.pet.level; self.pet.complete(); self.save_pet()
                 if self.pet.level>old: self.tray.showMessage("Companion leveled up!",f"{self.pet.name} is now level {self.pet.level} · {self.pet.stage}")
             self.finish(); self.retreat(); return
         s = self.steps.pop(0); n = self.total - len(self.steps)
-        point = screen_point(s.point, self.capture_rect) if s.point and self.capture_rect else None
+        rect = self.shot_rect(s.screen)
+        point = screen_point(s.point, rect[:4]) if s.point and rect else None
         if s.physical: point = logical_point(s.physical, self.screens())
         if point is None and not self.cursor.flight and n == 1: point = self.hover_point()
         a = s.action
         badge = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "scroll": "Scroll", "type": "Type",
-                 "key": "Keys", "launch": "Open", "wait": "Wait"}.get(a.kind, "") if a else ""
+                 "key": "Keys", "launch": "Open", "wait": "Wait"}.get(a.kind, "") if a else s.label
         step = f"{n}/{self.total}" if self.total > 1 else ""
+        if self.auto and self.round_n > 1: step = f"Round {self.round_n}" + (f" · {step}" if step else "")
+        marks = self.shape_marks(s.draw) if self.cfg.get("draw", True) else []
+        waiting = bool(self.guide and self.plan_done is False and not self.steps and not a)
+        if self.guide: step = f"Step {len(self.guide['done_steps']) + 1}"
+        self.last_step = s.text
         then = (lambda: self.perform(s)) if a else self.play
         self.cursor.set_state("acting" if a else "idle")
-        self.cursor.go(point, lambda: self.cursor.message(s.text, then, hold=650 if a else 3000, badge=badge, step=step))
+        def arrive():
+            if marks: self.sketch.draw(marks)
+            else: self.sketch.clear()
+            if waiting:   # walkthrough: stay put until the user has done this step
+                self.cursor.message(s.text, persistent=True, badge="Your turn", step=step, speak=True); self.wait_for_user()
+            else: self.cursor.message(s.text, then, hold=650 if a else (4200 if marks else 3000), badge=badge, step=step)
+        self.cursor.go(point, arrive)
+    def shot_rect(self, index):
+        """(x, y, w, h, dpr) of the screenshot a step's point refers to."""
+        if self.capture_rects: return self.capture_rects[index] if 0 <= index < len(self.capture_rects) else self.capture_rects[0]
+        return (*self.capture_rect, self.capture_dpr) if self.capture_rect else None
+    def shape_marks(self, shapes):
+        """The model's drawings as global logical rectangles for the sketch layers."""
+        out = []; scr = self.screens()
+        for sh in shapes:
+            try:
+                if sh.physical:
+                    l, t, r, b = sh.rect
+                    a = QPointF(*logical_point((l, t), scr)); z = QPointF(*logical_point((r, b), scr))
+                    rect = QRectF(a, z).normalized(); tail = QPointF(*logical_point(sh.tail, scr)) if sh.tail else None
+                else:
+                    cap = self.shot_rect(sh.screen)
+                    if not cap: continue
+                    x, y, w, h = cap[:4]; l, t, r, b = sh.rect
+                    rect = QRectF(x + l * w, y + t * h, max(0.0, (r - l) * w), max(0.0, (b - t) * h))
+                    tail = QPointF(x + sh.tail[0] * w, y + sh.tail[1] * h) if sh.tail else None
+                out.append((sh.kind, rect, tail, sh.label))
+            except (TypeError, ValueError): continue
+        return out
     @staticmethod
     def screens():
         return [(g.x(), g.y(), g.width(), g.height(), sc.devicePixelRatio()) for sc in QGuiApplication.screens() for g in (sc.geometry(),)]
@@ -1853,11 +2206,12 @@ class Controller(QObject):
         """Run one explicitly requested action off the UI thread. Clicks go
         through UI Automation first, so the user can keep moving their mouse."""
         if not self.busy: return
-        a = s.action
+        a = s.action; self.acted_step = s
         if windows.escape_down(): self.abort("Stopped. You pressed Esc."); return
         self.acting = True
         if a.kind in POINTER_ACTIONS: self.cursor.pulse()
-        target = s.physical or (physical_point(s.point, self.capture_rect, self.capture_dpr) if s.point and self.capture_rect else None)
+        rect = self.shot_rect(s.screen)
+        target = s.physical or (physical_point(s.point, rect[:4], rect[4]) if s.point and rect else None)
         fg = self.target_fg; first_keys = not self.clicked
         if a.kind in POINTER_ACTIONS or a.kind == "launch": self.clicked = True
         def work():
@@ -1881,6 +2235,10 @@ class Controller(QObject):
         self.acting = False
         if not self.busy: return
         if err: self.steps = []; self.cursor.set_state("idle"); self.finish(); self.cursor.message(err, self.retreat); return
+        self.round_acted = True
+        if self.auto and self.acted_step:
+            a = self.acted_step.action
+            self.auto["actions_done"].append(f"{a.kind}" + (f" {str(a.value)[:60]!r}" if a.value not in (None, "") else "") + f": {self.acted_step.text[:100]}")
         self.play()
     def say_and_leave(self, text, badge=""):
         self.cursor.clear(); self.finish()
@@ -1893,6 +2251,7 @@ class Controller(QObject):
     def finish(self):
         self.round_active=False; self.bar.retrying=False; self.busy = False; self.acting = False; self.bar.busy(False); self.cursor.set_state("idle"); self.stop_action.setEnabled(False)
         self.cursor.pet_mood=""; self.bar.pet_awake=False; self.bar.update()
+        self.guide = None; self.guide_wait = None; self.auto = None; self.guide_wish = 0; self.sketch.clear()
     def error(self, msg):
         if not self.busy: return
         self.say_and_leave(msg)
@@ -1901,15 +2260,262 @@ class Controller(QObject):
         if not self.busy: return
         self.bar.cooldown(wait or 60)
         self.say_and_leave(f"{self.api().name} is still rate limited after automatic recovery. Try again in {fmt_wait(wait)}.", badge="Limit")
-    def demo(self):
-        if self.busy: return
-        self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout()
-        g = self.qt.primaryScreen().availableGeometry(); c = (g.center().x(), g.center().y()); r = (g.center().x() + 260, g.center().y() - 120)
-        def done(): self.finish(); self.retreat()
-        def third(): self.cursor.set_state("idle"); self.cursor.message("When I'm done I fly back home into the search bar.", done, hold=2000, step="3/3")
-        def click(): self.cursor.pulse(); self.cursor.message("Ask me to click or type and I'll do it without taking your mouse.", lambda: self.cursor.go(r, third), hold=2200, badge="Click", step="2/3")
-        def hello(): self.cursor.set_state("idle"); self.cursor.message("Hi, I'm Nebula. I live in your search bar and point things out with my own cursor.", lambda: self.cursor.go((c[0] - 200, c[1] + 80), click), hold=2200, step="1/3")
-        self.out(lambda: self.cursor.go(c, hello))
+
+    # ------------------------------------------------- walkthrough / autopilot ---
+    def continue_rounds(self):
+        """After a round's steps: keep a walkthrough or autopilot going, if it isn't done."""
+        if self.auto and self.plan_done is False and self.round_acted:
+            if self.round_n >= 1 + self.cfg.get("autopilot", 3):
+                self.say_and_leave("I've gone as far as I'm allowed in one go. Ask me to continue if you want more.", badge="Autopilot"); return True
+            self.cursor.set_state("thinking"); self.status = f"Round {self.round_n + 1} · checking the result…"
+            QTimer.singleShot(800, self.next_round); return True
+        return False
+    def wait_for_user(self):
+        """Walkthrough: watch for the user's click (or Enter) before the next step."""
+        if not self.busy or not self.guide: return
+        self.cursor.set_state("idle"); self.stop_action.setEnabled(True)
+        self.guide_wait = dict(since=time.monotonic(), pressed=False, enter=windows.key_down(windows.VK_RETURN), entered=False)
+    def watch_user(self):
+        w = self.guide_wait; now = time.monotonic()
+        if not self.busy or not self.guide: self.guide_wait = None; return
+        if now - w["since"] > 180:
+            self.guide_wait = None; self.say_and_leave("I'll stop the walkthrough here. Ask again whenever you're ready.", badge="Walkthrough"); return
+        if now - w["since"] < .45: return   # the click or Enter that sent the question
+        down = windows.mouse_down()
+        if down and not w["pressed"]:
+            pos = QCursor.pos(); ours = [self.bar.geometry()] + ([self.cursor.bubble.geometry()] if self.cursor.bubble.isVisible() else [])
+            if not any(r.contains(pos) for r in ours): w["pressed"] = True
+        enter = windows.key_down(windows.VK_RETURN)
+        if enter and not w["enter"]: w["entered"] = True
+        w["enter"] = enter
+        if (w["pressed"] and not down) or (w["entered"] and not enter):
+            self.guide_wait = None; self.cursor.bubble.hide(); self.cursor.set_state("thinking")
+            QTimer.singleShot(900, self.next_round)   # let the app react before looking again
+    def next_round(self):
+        if not self.busy or not (self.guide or self.auto): return
+        if self.guide:
+            self.guide["done_steps"].append(self.last_step[:200])
+            if len(self.guide["done_steps"]) >= 15:
+                self.say_and_leave("That's a long one! Ask me again from here and I'll keep guiding you.", badge="Walkthrough"); return
+        self.round_n += 1
+        self.round_cancel.set(); self.round_cancel = threading.Event(); self.round_id += 1; self.round_active = True; self.round_retried = False
+        self.steps = []; self.box = None; self.cursor.clear(); self.sketch.hide_now(); self.capture_rect = None; self.capture_rects = []
+        self.target_fg = windows.foreground() or self.target_fg
+        self.capture_screens = self.capture_targets(); self.capture_screen = self.capture_screens[0]
+        self.route_ready(self.round_screen)
+
+    # ------------------------------------------------------- local commands ---
+    def reply_local(self, text, badge=""):
+        """Answer without the AI provider (memory, reminders, agents)."""
+        self.talk_mode(self.via_voice); self.via_voice = False
+        self.last_reply = text; self.last_code = ""
+        self.cursor.clear()
+        self.out(lambda: self.cursor.go(self.hover_point(), lambda: self.cursor.message(text, self.retreat, hold=3200, badge=badge)))
+    def local_command(self, prompt):
+        """Memory, reminders, routines and background agents are handled here,
+        before (and without) any request to the AI provider."""
+        now = datetime.datetime.now()
+        cmd = memory_command(prompt)
+        if cmd:
+            kind, text = cmd
+            if not self.cfg.get("memory", True): self.reply_local("Memory is off. Turn it on in Settings → Memory and agents.", "Memory"); return True
+            if kind == "add":
+                try: self.memory.add(text, "user"); msg = "Got it. I'll remember that."
+                except ValueError as e: msg = str(e)
+            elif kind == "forget":
+                gone = self.memory.forget(text)
+                msg = (f"Forgotten: {gone[0]}" if len(gone) == 1 else f"Forgot {len(gone)} things." if gone else "I don't have anything like that saved.")
+            elif kind == "forget_all":
+                n = self.memory.count()
+                if n and question("Forget everything?", f"Nebula will forget all {n} things it remembers about you.", "Forget all"):
+                    self.memory.clear(); msg = "Done. I've forgotten everything I knew about you."
+                else: msg = "Nothing to forget." if not n else "Okay, I'll keep what I know."
+            else:
+                items = self.memory.all()
+                msg = ("Here's what I remember: " + "; ".join(m["text"] for m in items[:6]) + (f"; and {len(items) - 6} more in the hub." if len(items) > 6 else ".")) if items \
+                      else "Nothing yet. Say “remember …” and I'll keep it."
+            self.reply_local(msg, "Memory"); return True
+        rem = parse_reminder(prompt, now)
+        if rem:
+            try:
+                item = self.reminders.add(rem["text"], rem["when"], rem["repeat"])
+                when = fmt_when(rem["when"], now); rep = {"daily": ", then every day", "weekdays": ", then on weekdays", "weekly": ", then every week", "hourly": ", then every hour"}.get(rem["repeat"], "")
+                text = item["text"] if item["text"].endswith((".", "!", "?")) else item["text"] + "."
+                self.reply_local(f"Okay! I'll remind you {when}{rep}: {text}", "Reminder")
+            except ValueError as e: self.reply_local(str(e), "Reminder")
+            self.refresh_hub(); return True
+        routine = routine_request(prompt, now)
+        if routine:
+            sched, task = routine
+            if not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return True
+            try:
+                self.routines.add(task, sched)
+                when = describe_schedule(sched); when = when[0].lower() + when[1:]
+                self.reply_local(f"Routine set for {when}: I'll {task[0].lower() + task[1:]}" + ("" if task.endswith((".", "!", "?")) else ".")
+                                 + " It runs as a background agent; manage it in the hub.", "Routine")
+            except ValueError as e: self.reply_local(str(e), "Routine")
+            self.refresh_hub(); return True
+        task = agent_request(prompt)
+        if task:
+            if not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return True
+            err = self.start_agent(task)
+            self.reply_local(err or "On it! I'll work on that in the background and tell you when it's done.", "Agent"); return True
+        return False
+
+    # ----------------------------------------------------------------- apps ---
+    def apply_apps(self, apps):
+        """Prepare what the model drafted (reminders, emails, events, notes, Notion
+        pages), but only kinds the user's own words asked for. Nothing is sent."""
+        problems = []
+        for a in apps:
+            kind = a.get("kind")
+            if kind not in self.apps_allowed: continue
+            try:
+                if kind == "reminder":
+                    self.reminders.add(a.get("text"), integrations.parse_time(a.get("when")), a.get("repeat", "")); self.refresh_hub()
+                elif kind == "email":
+                    integrations.open_path(integrations.compose_url(self.cfg.get("email_app", "default"), a.get("to"), a.get("subject"), a.get("body")))
+                elif kind == "event":
+                    start = integrations.parse_time(a.get("start")); end = integrations.parse_time(a.get("end"), start) if a.get("end") else None
+                    title = a.get("title") or "Event"
+                    url = integrations.calendar_url(self.cfg.get("calendar_app", "default"), title, start, end, a.get("location", ""), a.get("details", ""))
+                    if not url:
+                        folder = integrations.workspace() / "Events"; folder.mkdir(parents=True, exist_ok=True)
+                        url = folder / (integrations.safe_name(title, "event", 50) + f" {start:%Y-%m-%d %H%M}.ics")
+                        url.write_text(integrations.ics_event(title, start, end, a.get("location", ""), a.get("details", "")), encoding="utf-8")
+                    integrations.open_path(url)
+                elif kind == "note":
+                    integrations.add_note(a.get("text"))
+                elif kind == "notion":
+                    token = settings.get_key("notion"); parent = self.cfg.get("notion_parent", ""); title = a.get("title") or "Nebula note"; content = a.get("content", "")
+                    def work():
+                        try:
+                            url = integrations.notion_create_page(token, parent, title, content)
+                            self.bridge.notice.emit("Saved to Notion", f"“{title[:60]}” is now in Notion.")
+                        except Exception as e: self.bridge.notice.emit("Notion", str(e)[:200])
+                    threading.Thread(target=work, daemon=True).start()
+            except Exception as e: problems.append(f"{kind}: {str(e)[:120]}")
+        if problems: self.tray.showMessage("Nebula Desk", "Couldn't prepare everything. " + "; ".join(problems[:2]))
+    def learn_facts(self, facts):
+        if not facts or not (self.cfg.get("memory", True) and self.cfg.get("memory_auto", True)): return
+        for f in facts:
+            try: self.memory.add(f, "auto")
+            except ValueError: pass
+    def notice(self, title, text):
+        self.tray.showMessage(title, text, brand.app_icon())
+    def usage_heads_up(self, model):
+        """Once a day per model: say so before the provider's daily limit runs out."""
+        if not self.cfg.get("usage_warn", True): return
+        left = low_usage(usage.models.get(model)); today = datetime.date.today().isoformat()
+        if left is None or self.usage_warned.get(model) == today: return
+        self.usage_warned[model] = today
+        self.tray.showMessage("Running low on requests", f"{left} request{'s' if left != 1 else ''} left today on {self.api().name} ({model}). "
+                              "It resets daily; switch provider from the tray menu meanwhile.", brand.app_icon())
+
+    # ------------------------------------------------- reminders & routines ---
+    def check_schedules(self):
+        """Every 10 s: deliver due reminders and start due routines."""
+        try: due = self.reminders.pop_due()
+        except Exception: due = []
+        for r in due: self.deliver_reminder(r)
+        try: runs = self.routines.pop_due() if self.api().ready() else []
+        except Exception: runs = []
+        for r in runs:
+            err = self.start_agent(r["prompt"], routine=r["id"])
+            if err: self.tray.showMessage("Routine didn't start", err)
+        if due or runs: self.refresh_hub()
+    def reminders_changed(self): self.check_schedules()
+    def deliver_reminder(self, r):
+        text = r.get("text") or "Here's your reminder."
+        self.tray.showMessage("⏰ Reminder", text, brand.app_icon(), 15000)
+        if self.busy or self.hidden or self.capturing: return
+        self.talk_mode(self.cfg.get("talk", "voice") != "off")   # reminders are worth saying out loud
+        self.cursor.clear()
+        def show():
+            if not self.cfg.get("reduce_motion"): self.cursor.burst(self.cursor.tipf, 16, 200, colors=("#fde68a", "#c4b5fd", "#ffffff"))
+            self.cursor.message(text, self.retreat, hold=7000, badge="Reminder")
+        self.out(lambda: self.cursor.go(self.hover_point(), show))
+
+    # ------------------------------------------------------------- agents ---
+    def start_agent(self, task, routine=""):
+        """Start a background agent. Returns an error message, or "" when it started."""
+        if not self.api().ready(): return "Add an API key in Settings first, then I can run agents."
+        try: self.agents.start(task, routine)
+        except ValueError as e: return str(e)
+        self.hub_action.setText(f"Agents and routines… ({self.agents.active()} working)")
+        self.refresh_hub(); return ""
+    def agent_event(self, job_id, event):
+        job = self.agents.get(job_id); active = self.agents.active()
+        self.hub_action.setText(f"Agents and routines… ({active} working)" if active else "Agents and routines…")
+        if self.hub and self.hub.isVisible(): self.hub.job_updated(job_id)
+        if not job or event not in ("done", "failed", "waiting") or not self.cfg.get("agent_notify", True): return
+        title = job.title or "Your task"
+        if event == "done": head, text = "Agent finished", (job.summary.split("\n")[0][:180] or "Done.")
+        elif event == "waiting": head, text = "Agent needs your OK", f"{len(job.moves)} file move{'s' if len(job.moves) != 1 else ''} to review in the hub."
+        else: head, text = "Agent couldn't finish", job.error[:180] or "Something went wrong."
+        self.tray.showMessage(f"{head}: {title[:50]}", text, brand.app_icon())
+        if self.busy or self.hidden or self.capturing or self.listening: return
+        self.talk_mode(False); self.cursor.clear()
+        def show(): self.cursor.message(f"{title}: {text}", self.retreat, hold=5200, badge="Agent")
+        self.out(lambda: self.cursor.go(self.hover_point(), show))
+    def open_hub(self, tab="Agents"):
+        if self.hub and self.hub.isVisible():
+            self.hub.select(tab); self.hub.raise_(); self.hub.activateWindow(); return
+        self.hub = Hub(self, tab); self.hub.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.hub.finished.connect(lambda _: setattr(self, "hub", None)); self.hub.show(); self.hub.raise_(); self.hub.activateWindow()
+    def refresh_hub(self):
+        if not self.hub or not self.hub.isVisible(): return
+        i = self.hub.stack.currentIndex()
+        if i == 0: self.hub.refresh_agents()
+        elif i == 1: self.hub.refresh_routines()
+        elif i == 2: self.hub.refresh_reminders()
+
+    # ------------------------------------------------------- onboarding ---
+    WHATS_NEW = ("New in Nebula: walkthroughs that wait for you, drawing on screen, hold-to-talk (Ctrl+Alt+V), "
+                 "dictation into any app (Ctrl+Alt+D), reminders, memory and background agents. Tray → Take the tour.")
+    def first_run(self):
+        seen = self.cfg.get("tour_seen", "")
+        if seen != __version__:
+            upgrading = bool(seen) or self.api().ready()   # people coming from an older version already have a key
+            self.cfg["tour_seen"] = __version__
+            try: settings.save(self.cfg)
+            except OSError: pass
+            if not upgrading: QTimer.singleShot(600, self.tour)
+            else: self.tray.showMessage(f"Nebula Desk {__version__}", self.WHATS_NEW, brand.app_icon())
+        self.companion_follow()
+    def tour(self):
+        """A short guided tour: what Nebula does and how to call it."""
+        if self.busy or self.listening: return
+        self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout(); self.stop_action.setEnabled(True)
+        g = self.qt.primaryScreen().availableGeometry(); c = QPointF(g.center()); bar = QPointF(self.bar.home_point())
+        steps = [
+            (c, "Hi, I'm Nebula, your desktop buddy. Ask me anything about what's on your screen and I'll point the way.", ""),
+            (bar + QPointF(0, -70) if bar.y() > g.center().y() else bar + QPointF(0, 70), "Type here, or press Ctrl+Alt+Space from anywhere. Hold Ctrl+Alt+V to talk to me instead.", "Ask"),
+            (c + QPointF(-160, 60), "Say “walk me through…” and I'll show one step at a time, wait for you to do it, then show the next.", "Guide"),
+            (c + QPointF(160, -40), "I can draw on your screen too, to circle and point at things. Hold Ctrl+Alt+D to dictate into any app.", "Draw"),
+            (c, "Try “remind me to stretch in 20 minutes”, or “agent: research quiet dishwashers” to have me work in the background.", "More"),
+        ]
+        demo = [("circle", QRectF(c.x() + 100, c.y() - 90, 140, 60), None, "like this")]
+        def run(i=0):
+            if not self.busy: return
+            if i >= len(steps): self.finish(); self.retreat(); return
+            point, text, badge = steps[i]
+            def say():
+                if badge == "Draw" and self.cfg.get("draw", True): self.sketch.draw(demo)
+                elif i == len(steps) - 1: self.sketch.clear()
+                self.cursor.message(text, lambda: run(i + 1), hold=3600, badge=badge, step=f"{i + 1}/{len(steps)}")
+            self.cursor.go((point.x(), point.y()), say)
+        self.out(lambda: run(0))
+    def demo(self): self.tour()
+
+    # --------------------------------------------------------------- data ---
+    def erase_data(self):
+        """Settings → Privacy and data → Erase: forget everything Nebula keeps
+        about the user (not settings, keys, or files agents saved in Documents)."""
+        self.memory.clear(); clear_history(); self.history = []
+        self.reminders.clear(); self.routines.clear(); self.agents.clear_all()
+        integrations.write_notes(""); skills.forget()
+        self.refresh_hub()
 
     # ----------------------------------------------------------- updates ---
     def download_voice(self):
@@ -1993,9 +2599,12 @@ class Controller(QObject):
         d.body.addLayout(buttons(copy)); d.finished.connect(self.reply_closed); d.show()
     def reply_closed(self, _): self.reply_dialog = None
     def quit(self):
-        self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop()
+        self.fast.stop(); self.timer.stop(); self.discovery.stop(); self.index_timer.stop(); self.update_timer.stop(); self.schedule_timer.stop()
         self.voice_stop.set(); self.pet_return_timer.stop(); self.round_cancel.set()
         if self.pet_dialog: self.pet_dialog.close()
+        if self.hub: self.hub.close()
+        self.sketch.close()
         if self.hotkey_ok: windows.unregister(self.bar.winId())
         if self.voice_key_ok: windows.unregister(self.bar.winId(), windows.HOTKEY_VOICE)
+        if self.dictate_key_ok: windows.unregister(self.bar.winId(), windows.HOTKEY_DICTATE)
         self.cursor.clear(); self.cursor.bubble.close(); self.cursor.close(); self.bar.popup.close(); self.bar.close(); self.tray.hide(); self.qt.quit()
