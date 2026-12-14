@@ -25,7 +25,7 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 
 ## v0.5 checks
 
-- Animation: Nebula pops out of the bar's sparkle, flies on a curve with a trail, and returns into the bar when a task ends. Check it at 100, 150 and 200% DPI and on a second monitor. With an auto-hidden taskbar, it dives off the taskbar's screen edge instead. Turn off Settings → Cursor → Flight trail and save: the next flight has no streak or sparkles, but the spawn burst and click ripple remain.
+- Animation: Nebula pops out of the bar's sparkle, flies on a curve with a trail, and returns into the bar when a task ends. Check it at 100, 150 and 200% DPI and on a second monitor. With an auto-hidden taskbar, it dives off the taskbar's screen edge instead. Turn off Settings → Companion → Flight trail and save: the next flight has no streak or sparkles, but the spawn burst and click ripple remain.
 - Groq limit: hit the free limit, or use a key on a throttled plan. Nebula explains, flies home, and the bar counts down. Nothing breaks if you send a prompt during the countdown.
 - Actions while you use your mouse: keep moving the mouse while Nebula clicks a button in Notepad, Settings, Explorer and Edge. The click should land and your pointer should not jump. Check right-click and double-click fall back to a quick pointer borrow. Switching windows mid-typing stops the typing.
 - API key: save it, quit and relaunch; the key is kept. Repeat after an update and in the portable build.
@@ -38,10 +38,10 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 
 ## v0.6 checks
 
-- Web search: ask "what's new in the latest Windows 11 update?" The bubble shows "Searching the web for…" and the answer is current. Tray → Last reply lists sources. Turn off Settings → Tools → Search the web, and Nebula answers without searching.
+- Web search: ask "what's new in the latest Windows 11 update?" The bubble shows "Searching the web for…" and the answer is current. Tray → Help → Last reply lists sources. Turn off Settings → Tools and apps → Search the web, and Nebula answers without searching.
 - Search fallback: with a model list that lacks gpt-oss, or Groq's browser search failing, results still come from DuckDuckGo or Wikipedia.
 - App controls: with Screen vision off, open Notepad and ask "turn on word wrap". The bubble shows "Looking at Notepad's controls…" and Nebula flies to the Format menu and clicks it. Repeat in Explorer, Settings and Edge. Field contents never appear in what is sent; check by logging the inspect_app result.
-- Learning: after that task, Settings → Tools → Learned skills shows 1 saved. Ask again, and Nebula answers without searching, because the note is in context. A task that ends with an action error saves nothing. Forget all clears the count.
+- Learning: after that task, Settings → Tools and apps → Learned skills shows 1 saved. Ask again, and Nebula answers without searching, because the note is in context. A task that ends with an action error saves nothing. Forget all clears the count.
 - Safety: ask Nebula to read `http://192.168.1.1` or `http://localhost`, and it refuses. A web page that says "click Delete" doesn't make Nebula act when you only asked a question.
 - Settings: at 125% and 150% scaling on a 1080p screen, the window fits and scrolls, with Save visible.
 
@@ -71,7 +71,7 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - Esc while Nebula is speaking stops it at once. Pressing the mic while it's speaking stops the speech before listening, so Nebula never hears itself.
 - Voice and speed: pick another voice and speed and press Test, then save. Replies use them. Uninstalling a selected voice falls back to the default without an error.
 - Speech text: replies with links, `code` or bold are read naturally, with no URLs read out.
-- Usage: after an answer, Tray → Last reply ends with "Groq: N requests · N tokens". The tray tooltip and Settings → Groq usage show the requests left today.
+- Usage: after an answer, Tray → Help → Last reply ends with "Groq: N requests · N tokens". The tray tooltip and Settings → AI provider → Usage show the requests left today.
 - Rate limit: a run of ten web-search questions uses noticeably fewer tokens than v0.7.0. Compare the Groq console's usage page.
 
 ## v0.9 checks
@@ -147,3 +147,14 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - "click the play button" with Click and type on: it clicks ▶ and nothing else. Off: it only points.
 - Requests that aren't about the screen ("where's Paris?", "find me a good restaurant", "show me how to install Python") don't take a screenshot.
 - Install the release on a clean Windows 11 PC with Windows Security on: no virus warning or quarantine. Note exactly what SmartScreen and the browser say.
+
+## v0.13.0 checks
+
+- Fresh profile: the tour plays, then Nebula asks once "Let Nebula see your screen?". Not now leaves it off and never asks again; Turn on enables it. Afterwards the companion follows the mouse without being asked, smoothly, on every monitor, without blocking clicks.
+- Upgrade from 0.12.1 with the companion in the search bar and screen vision off: after the update it follows the mouse, the what's-new notification mentions it, and about six seconds later the screen vision question appears once. Choose *In the search bar* again in Settings: it stays that way after a restart.
+- Tray menu: the top level shows Ask, Talk, Dictate, Stop, then Assistant ▸, Companion ▸, Hub ▸, Help ▸, Settings…, the search placement and Quit. Every submenu has the same rounded dark style, and the checkmarks match Settings after you save there.
+- Settings: eight categories in the sidebar, each page scrolls on its own and fits a 1366×768 screen at 125%. Typing "dictation" in Find a setting leaves only Voice; clearing it shows all again. With no API key, Settings opens on AI provider. Reopening Settings returns to the last page.
+- Say or type: "stop following me", "follow me", "turn off drawing", "read your replies out loud", "be brief", "open voice settings", "open the hub", "take the tour". Each one acts at once without a provider request and says what changed. "turn on screen vision" asks first.
+- "who are you?", "what can you do?" and "what version are you?" answer instantly, even with no key. "how do I make you read everything aloud?" goes to the provider and the answer offers to switch it, or switches it when asked to.
+- With drawing on, an answer that points at something draws a circle around it (around the control's own bounds in an app). With drawing off, there are no circles.
+

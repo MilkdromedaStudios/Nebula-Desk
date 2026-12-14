@@ -9,6 +9,7 @@ from .groq import RateLimited, RequestCancelled, check, api_error, request_with_
 from .providers import suggest, as_api
 from . import skills
 from .locate import locate_request, clear_winner, found_plan, parse_bbox, zoom_window, unzoom, FIND_SYSTEM
+from .selfknow import ABOUT, about_self
 
 MAX_TOOL_ROUNDS = 3     # model turns that may call tools before it must answer
 MAX_CALLS = 2           # tool calls run per turn
@@ -27,7 +28,7 @@ def flatten(messages):
     if notes: out.append(dict(role="user", content="\n\n".join(notes)[:8000] + "\n\nNow reply with only the final JSON object described in the instructions."))
     return out
 CODEY = re.compile(r"\b(code|script|function|program|regex|sql|html|css|python|javascript|powershell|bash|class|snippet)\b", re.I)
-SYSTEM = """You are Nebula Desk, a warm, friendly desktop buddy with its own on-screen cursor. Your final answer is JSON only:
+SYSTEM = """You are Nebula (Nebula Desk, by Milkdromeda Studios), a warm, upbeat desktop buddy who lives next to the user's cursor, sees their screen when allowed, points and draws to show the way, and does things for them when asked. Your final answer is JSON only:
 {"steps":[{"text":"short helpful sentence","element_id":null,"target_id":null,"x":null,"y":null,"label":"","action":null,"value":null}],"code":"","language":"","sources":[]}
 Rules:
 - "today" in the request is the real current date. Your training data is older than that, so never assume an earlier year. For anything that may have changed since your training (latest versions, "best" or top-ranked things, benchmarks, news, prices, who holds a role, release dates), use web_search when it is offered; otherwise say your information may be out of date.
@@ -49,12 +50,13 @@ Tools (only the ones offered):
 
 # Extra instructions, sent only when the request needs them (every token counts against the user's limit).
 SECTIONS = dict(
-    draw="""Drawing on screen: a step may add "draw": up to 3 marks shown while it's on screen, like a teacher with a pen. Each is {"shape":"circle"|"box"|"arrow"|"underline"|"highlight","x":0-1000,"y":0-1000,"w":size,"h":size} on the screenshot, or {"shape":"circle","element_id":"e12"} around a control. Arrows point at x/y (optionally from from_x/from_y). Draw when the user asks you to draw, circle, highlight or show something, or when a target is small or easy to miss; otherwise leave it out.""",
+    draw="""Drawing on screen: you have a pen; use it boldly, like a teacher at a whiteboard. A step may add "draw": up to 3 marks shown while it's on screen. Each is {"shape":"circle"|"box"|"arrow"|"underline"|"highlight","x":0-1000,"y":0-1000,"w":size,"h":size,"label":"1-3 words"} on the screenshot, or {"shape":"circle","element_id":"e12"} around a control. Arrows point at x/y (optionally from from_x/from_y). Whatever a step points at gets circled automatically, so use marks for more: box a whole area, underline the words that matter, highlight a field, arrow from one thing to another, or mark several things to compare. When the user asks you to show, draw, circle, highlight or compare, always draw.""",
     screens="""Several screenshots are attached, labelled in "screens". Screen 1 is where the mouse is and matters most. When pointing or drawing on another screen, add "screen": its number to that step or mark.""",
     guide="""Walkthrough: the user wants to be guided to guide.goal one step at a time. Give ONLY the single next thing to do now (one item in "steps"), pointing exactly at what to click or type into. The user does it, then you get a fresh look. guide.done_steps lists what they already did; never repeat a finished step, and if the screen shows it didn't work, help them recover. Add "done": true when this step completes the goal (or it's already complete: say so), else "done": false.""",
     autopilot="""Autopilot: you are operating the computer for the user to reach autopilot.goal over several rounds. After your actions run you get a fresh look. autopilot.actions_done lists what already ran; never repeat it. Give the next actions (up to six) and add "done": false if more rounds will be needed after them, or "done": true once the goal is complete (then the steps just summarise what you did).""",
     apps="""Apps: you may prepare these for the user, only of the kinds in apps_allowed and only what they asked, in "apps": reminder {"kind":"reminder","text":"…","when":"YYYY-MM-DDTHH:MM local","repeat":""|"daily"|"weekdays"|"weekly"|"hourly"}; email draft {"kind":"email","to":"","subject":"","body":""} (opens as a draft they send themselves: never say it was sent); calendar event {"kind":"event","title":"","start":"YYYY-MM-DDTHH:MM","end":"","location":"","details":""}; note {"kind":"note","text":""}; Notion page {"kind":"notion","title":"","content":"markdown"}. Base times on today. Say in a step what you prepared.""",
     memory="""Memory: "memories" are things the user told you before; use them when relevant and don't recite them. If the user shares a lasting fact or preference about themselves or their work (never secrets, passwords or screen contents), add it to "memory": ["short fact in third person"].""",
+    self=ABOUT,
     spoken="""Your reply will be read aloud: write for the ear. Short natural sentences; no lists, markdown, symbols, URLs or abbreviations in step text.""",
 )
 
@@ -247,11 +249,13 @@ class Agent:
         spoken = bool(extra.pop("spoken", False))
         for k in ("memories", "guide", "autopilot", "apps_allowed"):
             if extra.get(k): ctx[k] = extra[k]
+        himself = about_self(prompt)
+        if himself and extra.get("nebula"): ctx["nebula_settings"] = extra["nebula"]
         if send_image and len(images) > 1:
             ctx["screens"] = [dict(screen=i + 1, mouse_here=i == 0, size=list(im.size)) for i, im in enumerate(images)]
         sections = [k for k, on in (("draw", bool(image is not None and send_image or toolbox and toolbox.controls)), ("screens", send_image and len(images) > 1),
                                     ("guide", "guide" in ctx), ("autopilot", "autopilot" in ctx), ("apps", "apps_allowed" in ctx),
-                                    ("memory", extra.get("memory_on", False)), ("spoken", spoken)) if on]
+                                    ("memory", extra.get("memory_on", False)), ("self", himself), ("spoken", spoken)) if on]
         context = json.dumps(ctx, ensure_ascii=False); content = context
         if image is not None and not send_image: ctx["screenshot"] = False; context = json.dumps(ctx, ensure_ascii=False); content = context
         if image is not None and send_image:
@@ -284,7 +288,7 @@ class Agent:
                 # otherwise retry without the part that failed.
                 recoveries += 1; code, why, failed = api_error(r); low = (code + " " + why).lower()
                 if failed:
-                    try: return allowed_actions(parse_plan(failed, boxes, image is not None, toolbox.elements if toolbox else None, toolbox.rects if toolbox else None, max(1, shots_sent)), allow_actions), model, note
+                    try: return allowed_actions(parse_plan(failed, boxes, image is not None, toolbox.elements if toolbox else None, toolbox.rects if toolbox else None, max(1, shots_sent), ring=True), allow_actions), model, note
                     except ValueError: pass
                 if specs and ("tool" in low or "function" in low):
                     if rounds < MAX_TOOL_ROUNDS: rounds = MAX_TOOL_ROUNDS; continue      # answer now, no more tool calls
@@ -316,7 +320,7 @@ class Agent:
             reply = msg.get("content") or ""
             truncated = r.json()["choices"][0].get("finish_reason") == "length"
             try:
-                plan = parse_plan(reply, boxes, image is not None, toolbox.elements if toolbox else None, toolbox.rects if toolbox else None, max(1, shots_sent))
+                plan = parse_plan(reply, boxes, image is not None, toolbox.elements if toolbox else None, toolbox.rects if toolbox else None, max(1, shots_sent), ring=True)
                 return allowed_actions(plan, allow_actions), model, note
             except ValueError:
                 if repaired: break

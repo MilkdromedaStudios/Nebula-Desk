@@ -31,6 +31,7 @@ class Plan:
     done: object = None             # guides/autopilot: True when the goal is reached, False if more to do
     apps: tuple = ()                # reminders, email drafts, events, notes, Notion pages to prepare
     memory: tuple = ()              # lasting facts the user shared, to remember
+    nebula: tuple = ()              # changes to Nebula's own settings the user asked for
 
 def choose_model(available,vision):
     return next((m for m in ((VISION,) if vision else (*TEXT,VISION)) if m in available),None)
@@ -102,10 +103,19 @@ def parse_shapes(items,vision=False,rects=None,screens=1,default_screen=0):
         out.append(Shape(kind,rect,_screen(d.get("screen"),screens,default_screen),label,tail))
     return tuple(out)
 
-def parse_plan(raw,boxes=(),vision=False,elements=None,rects=None,screens=1):
+RING=(.05,.05)   # default size of the circle around a pointed spot (0..1 of the screenshot)
+def ring_for(point,label="",screen=0,rect=None):
+    """A circle around what a step points at: a control's bounds when known
+    (physical pixels), else a small ring around a screenshot point."""
+    if rect and len(rect)==4 and rect[2]>rect[0] and rect[3]>rect[1]: return Shape("circle",tuple(rect),0,label,None,True)
+    x,y=point; w,h=RING
+    return Shape("circle",(max(0.0,x-w/2),max(0.0,y-h/2),min(1.0,x+w/2),min(1.0,y+h/2)),screen,label)
+
+def parse_plan(raw,boxes=(),vision=False,elements=None,rects=None,screens=1,ring=False):
     """elements: {id: (x, y)} physical centres of inspected app controls;
     rects: {id: (l, t, r, b)} their physical bounds (for drawing around them);
-    screens: how many screenshots were sent (1 = the mouse's screen only)."""
+    screens: how many screenshots were sent (1 = the mouse's screen only);
+    ring: circle what each step points at when it has no drawing of its own."""
     data=extract_json(raw)
     if not isinstance(data,dict) or not isinstance(data.get("steps"),list): raise ValueError("Missing response steps")
     index={str(b["id"]):b for b in boxes}
@@ -121,6 +131,10 @@ def parse_plan(raw,boxes=(),vision=False,elements=None,rects=None,screens=1):
             try: point=(normalized(t.get("x")),normalized(t.get("y")))
             except ValueError: pass
         draw=parse_shapes(s.get("draw"),vision,rects,screens,screen)
+        if ring and not draw and s.get("action") in (None,"","none"):
+            eid=str(s.get("element_id") or "").lstrip("e#")
+            if phys: draw=(ring_for(None,_label(s.get("label")),0,(rects or {}).get(eid)),) if (rects or {}).get(eid) else ()
+            elif point: draw=(ring_for(point,_label(s.get("label")),screen),)
         steps.append(Step(s["text"].strip()[:900],point,parse_action(s,point or phys),phys,screen if point else 0,_label(s.get("label")),draw))
     if not steps: raise ValueError("Empty response")
     extra=parse_shapes(data.get("draw"),vision,rects,screens,steps[0].screen)
@@ -130,7 +144,8 @@ def parse_plan(raw,boxes=(),vision=False,elements=None,rects=None,screens=1):
     src=tuple(dict.fromkeys(u.strip()[:300] for u in src if isinstance(u,str) and re.match(r"https?://[^\s]+$",u.strip())))[:5]
     done=data.get("done") if isinstance(data.get("done"),bool) else None
     mem=tuple(" ".join(m.split())[:300] for m in (data.get("memory") if isinstance(data.get("memory"),list) else []) if isinstance(m,str) and len(m.strip())>=3)[:2]
-    return Plan(tuple(steps),code[:30000] if isinstance(code,str) else "",lang[:40] if isinstance(lang,str) else "",src,done,parse_apps(data.get("apps")),mem)
+    from .selfknow import parse_self
+    return Plan(tuple(steps),code[:30000] if isinstance(code,str) else "",lang[:40] if isinstance(lang,str) else "",src,done,parse_apps(data.get("apps")),mem,parse_self(data.get("nebula")))
 
 APP_KINDS=("reminder","email","event","note","notion")
 _APP_FIELDS=dict(reminder=("text","when","repeat"),email=("to","subject","body"),event=("title","start","end","location","details"),
@@ -411,8 +426,10 @@ def request_policy(prompt,history=()):
     q=" ".join(str(prompt).lower().split())
     if smalltalk_reply(q): return False,False,False
     from .locate import wants_locate
+    from .selfknow import about_self
     if wants_locate(q): return True,False,True   # "circle the play button": look, and read the app's controls
     action=wants_action(q)
+    if about_self(q) and not action and not screen_hint(q): return False,False,False   # questions about Nebula itself
     direct=bool(re.search(r"\b(my screen|on (?:my|the) (?:screen|monitor|display)|screenshot|what am i looking at|which button|click here|show me where|point (?:to|at)|look at (?:my|the|this)|(?:this|that|these|those) (?:window|page|screen|error|warning|popup|dialog|button|icon|menu|tab|app|file|folder|image|picture|chart|graph|table|document|spreadsheet))\b",q))
     ambiguous=bool(re.search(r"^(?:what(?:'s| is| does)|how|why|is|can|could|explain|fix|read|summari[sz]e|translate|describe)\b.{0,100}\b(?:this|that|it|here|the other one)\b",q))
     supplied="\n" in str(prompt).strip() and len(str(prompt))>80

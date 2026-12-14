@@ -85,9 +85,19 @@ class NewSettings(unittest.TestCase):
                                                email_app="aol", notion_parent=["x"], tour_seen=5)), encoding="utf-8")
             with mock.patch.object(settings, "CONFIG", cfgfile): c = settings.load()
         self.assertEqual(c["autopilot"], 6); self.assertEqual(c["screens"], "focus"); self.assertEqual(c["reply_style"], "balanced")
-        self.assertEqual(c["pet_home"], "bar"); self.assertFalse(c["guide"]); self.assertEqual(c["email_app"], "default")
+        self.assertEqual(c["pet_home"], "cursor"); self.assertFalse(c["guide"]); self.assertEqual(c["email_app"], "default")
         self.assertEqual(c["notion_parent"], ""); self.assertEqual(c["tour_seen"], "")
         self.assertTrue(DEFAULT["draw"] and DEFAULT["dictation"] and DEFAULT["memory"])
+    def test_upgrade_turns_on_following_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfgfile = Path(d) / "settings.json"
+            with mock.patch.object(settings, "CONFIG", cfgfile), mock.patch.object(settings, "ROOT", Path(d)):
+                cfgfile.write_text(json.dumps(dict(pet_home="bar", screen=False)), encoding="utf-8")   # saved by 0.12
+                c = settings.load()
+                self.assertEqual(c["pet_home"], "cursor"); self.assertEqual(c["defaults"], settings.DEFAULTS_VERSION)
+                self.assertFalse(c["screen"]); self.assertFalse(c["vision_asked"])   # screen vision is asked about, never switched on silently
+                c["pet_home"] = "bar"; settings.save(c)                               # chosen again after upgrading: kept
+                self.assertEqual(settings.load()["pet_home"], "bar")
 
 
 class Stores:

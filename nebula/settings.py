@@ -5,8 +5,9 @@ CONFIG=ROOT/"settings.json"
 CURSOR_SIZE=30
 DEFAULT=dict(screen=False,ocr=True,actions=True,web=True,controls=True,learn=True,voice=True,voice_send=True,voice_lang="",talk="voice",tts_voice="",tts_rate=0,updates=True,skipped_version="",cursor_path="",trail=True,pet_mode=True,pet_return=True,pet_linger=8,reduce_motion=False,cursor_style="nebula",cursor_fill="#8b5cf6",cursor_outline="#ffffff",size=CURSOR_SIZE,speed=900,width=280,mode="auto",offset=None,startup=False,prev_searchbox=None,provider="groq",providers=[],
              guide=True,draw=True,autopilot=3,screens="focus",reply_style="balanced",dictation=True,dictate_polish=False,
-             pet_home="bar",memory=True,memory_auto=True,email_app="default",calendar_app="default",notion_parent="",tour_seen="",
-             agent_notify=True,usage_warn=True)
+             pet_home="cursor",memory=True,memory_auto=True,email_app="default",calendar_app="default",notion_parent="",tour_seen="",
+             agent_notify=True,usage_warn=True,vision_asked=False,defaults=2)
+DEFAULTS_VERSION=2   # bump when a default changes and existing installs should get it once
 CHOICES=dict(screens=("focus","all"),reply_style=("brief","balanced","detailed"),pet_home=("bar","cursor"),
              email_app=("default","gmail","outlook"),calendar_app=("default","google","outlook"))
 def load():
@@ -16,12 +17,15 @@ def load():
         c=DEFAULT|d
         if "cursor_style" not in d and not d.get("cursor_path") and d.get("size")==38:
             c["size"]=CURSOR_SIZE   # migrate the original built-in cursor default
+        old=d.get("defaults") if isinstance(d.get("defaults"),int) and not isinstance(d.get("defaults"),bool) else 1
+        if old<2: c["pet_home"]="cursor"   # 0.13: the companion follows the mouse, for everyone, once
+        c["defaults"]=DEFAULTS_VERSION
         for k,lo,hi in (("size",20,100),("speed",150,2500),("width",150,500),("pet_linger",0,120)):
             c[k]=max(lo,min(hi,int(c[k])))
         if c["mode"] not in ("auto","manual","floating"): c["mode"]="auto"
         if c["offset"] is not None: c["offset"]=int(c["offset"])
         for k in ("screen","ocr","startup","actions","updates","trail","pet_mode","pet_return","reduce_motion","web","controls","learn","voice","voice_send",
-                  "guide","draw","dictation","dictate_polish","memory","memory_auto","agent_notify","usage_warn"): c[k]=c[k] is True
+                  "guide","draw","dictation","dictate_polish","memory","memory_auto","agent_notify","usage_warn","vision_asked"): c[k]=c[k] is True
         c["autopilot"]=max(0,min(6,int(c["autopilot"]))) if isinstance(c["autopilot"],(int,float)) and not isinstance(c["autopilot"],bool) else DEFAULT["autopilot"]
         for k,ok in CHOICES.items():
             if c[k] not in ok: c[k]=DEFAULT[k]

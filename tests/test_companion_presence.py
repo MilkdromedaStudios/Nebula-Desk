@@ -32,7 +32,8 @@ class PresenceTests(unittest.TestCase):
             self.assertFalse(b.pet_face_visible())
         b.pet_timer.stop(); b.popup.close(); b.close()
     def fake(self,**cfg):
-        c=mock.Mock(); c.cfg=DEFAULT|cfg; c.busy=False; c.hidden=False; c.listening=False; c.capturing=False
+        # These cover the companion waiting in the search bar; following the cursor is tested below.
+        c=mock.Mock(); c.cfg=DEFAULT|dict(pet_home="bar")|cfg; c.busy=False; c.hidden=False; c.listening=False; c.capturing=False
         c.cursor.isVisible.return_value=True; c.cursor.home=False; c.cursor.bubble.isVisible.return_value=False
         return c
     def test_linger_timer(self):
@@ -43,6 +44,9 @@ class PresenceTests(unittest.TestCase):
         c.pet_return_timer.start.assert_not_called(); c.return_pet_now.assert_not_called()
         Controller.return_pet_now(c); c.cursor.go_home.assert_not_called()
         Controller.return_pet_now(c,force=True); c.cursor.go_home.assert_called_once()
+    def test_following_by_default_goes_back_to_the_cursor(self):
+        c=self.fake(pet_home=DEFAULT["pet_home"]); self.assertEqual(DEFAULT["pet_home"],"cursor")
+        Controller.retreat(c); c.companion_follow.assert_called_once(); c.pet_return_timer.start.assert_not_called(); c.cursor.go_home.assert_not_called()
     def test_busy_guard(self):
         c=self.fake(); c.busy=True; Controller.return_pet_now(c); c.cursor.go_home.assert_not_called()
     def test_new_request_cancels_return(self):
