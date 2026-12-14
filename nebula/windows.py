@@ -130,9 +130,10 @@ def foreground():
 def activate(hwnd):
     if WIN and hwnd and u.IsWindow(hwnd): u.SetForegroundWindow(hwnd); time.sleep(.12)
 
-HOTKEY_ASK,HOTKEY_VOICE=0x4E42,0x4E43
+HOTKEY_ASK,HOTKEY_VOICE,HOTKEY_DICTATE=0x4E42,0x4E43,0x4E44
+VK_V,VK_D,VK_CONTROL,VK_MENU,VK_SHIFT,VK_LBUTTON,VK_RETURN=0x56,0x44,0x11,0x12,0x10,0x01,0x0D
 def register(hwnd,ident=HOTKEY_ASK,vk=0x20):
-    """Ctrl+Alt+<vk>, no auto-repeat. Space = ask, V = voice."""
+    """Ctrl+Alt+<vk>, no auto-repeat. Space = ask, V = voice, D = dictate."""
     return bool(u.RegisterHotKey(int(hwnd),ident,0x0002|0x0004|0x4000,vk))
 def unregister(hwnd,ident=HOTKEY_ASK):
     u.UnregisterHotKey(int(hwnd),ident)
@@ -183,6 +184,16 @@ def cursor_pos():
     p=W.POINT(); u.GetCursorPos(C.byref(p)); return (p.x,p.y)
 def escape_down():
     return WIN and bool(u.GetAsyncKeyState(0x1B)&0x8000)
+def key_down(vk):
+    """Is this key (or mouse button) physically held right now? Polled, never hooked."""
+    return WIN and bool(u.GetAsyncKeyState(int(vk))&0x8000)
+def mouse_down():
+    return key_down(VK_LBUTTON)
+def wait_keys_up(vks=(VK_CONTROL,VK_MENU,VK_SHIFT),timeout=2.0):
+    """Before typing, let held modifiers go, so text isn't read as Ctrl/Alt shortcuts."""
+    end=time.time()+timeout
+    while WIN and any(key_down(v) for v in vks) and time.time()<end: time.sleep(.03)
+    return not any(key_down(v) for v in vks)
 def _hop(x,y,events):
     """Last resort: put the pointer on the target for one input burst and give
     it straight back (~20 ms), measured from where the user's mouse is *now*."""
