@@ -118,6 +118,15 @@ class Misc(unittest.TestCase):
         self.assertEqual(clean_dictation("   "), "")
         self.assertEqual(clean_dictation("I like hummus"), "I like hummus")   # no filler inside words
 
+    def test_spoken_punctuation(self):
+        self.assertEqual(clean_dictation("hi comma how are you question mark new line thanks period"), "Hi, how are you?\nThanks.")
+        self.assertEqual(clean_dictation("Hi, comma, how are you? Question mark."), "Hi, how are you?")   # Whisper's own punctuation too
+        self.assertEqual(clean_dictation("wow exclamation point that is great full stop"), "Wow! That is great.")
+        self.assertEqual(clean_dictation("list colon new line eggs"), "List:\nEggs")
+        # "period" and "colon" stay words where they are words
+        for text in ("It took a long period of time", "We met for a period. Then left", "It lasted a long period", "My colon"):
+            self.assertEqual(clean_dictation(text), text)
+
     def test_low_usage(self):
         self.assertEqual(low_usage({"remaining-requests": 12, "limit-requests": 1000}), 12)
         self.assertEqual(low_usage({"remaining-requests": 90, "limit-requests": 1000}), 90)

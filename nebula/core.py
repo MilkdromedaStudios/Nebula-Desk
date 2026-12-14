@@ -987,6 +987,9 @@ def fmt_when(when,now):
 
 # -------------------------------------------------------------- dictation ---
 
+_SPOKEN=((r"question mark","?"),(r"exclamation (?:mark|point)","!"),(r"full stop","."),(r"semi-?colon",";"),(r"comma",","))
+_NOUNISH=set("a an the this that each every any some same short long trial grace waiting time given certain first second third last next "
+             "whole entire cooling notice transition reporting billing probation rest my your his her our their its sigmoid transverse".split())
 _FILLER=re.compile(r"(?:(?<=^)|(?<=[\s,.!?]))(?:um+|uh+|erm+|uhm+|hmm+|uh-huh)(?=[\s,.!?]|$)[,.]?",re.I)
 def clean_dictation(text):
     """Whisper text ready to type: spoken 'new line' / 'new paragraph' become
@@ -996,9 +999,17 @@ def clean_dictation(text):
     t=re.sub(r"\s*\b(?:new|next) paragraph\b[,.!]?\s*","\n\n",t,flags=re.I)
     t=re.sub(r"\s*\bnew line\b[,.!]?\s*","\n",t,flags=re.I)
     t=_FILLER.sub("",t)
+    for words,mark in _SPOKEN:   # "comma", "question mark"… said out loud (Whisper may add its own punctuation around them)
+        t=re.sub(r"[ \t]*[,.]?[ \t]*\b(?:"+words+r")\b[,.!?]?",mark,t,flags=re.I)
+    # "period" and "colon" are ordinary words too: only at the end of a line, and not after "a", "the", "long"…
+    for word,mark in (("period","."),("colon",":")):
+        def spoken(m,mark=mark):
+            return m.group(0) if (m.group(1) or "").lower() in _NOUNISH else (m.group(1) or "")+mark
+        t=re.sub(r"(\b[\w']+)?[ \t]*[,.]?[ \t]*\b"+word+r"\b[,.!?]?(?=[ \t]*(?:\n|$))",spoken,t,flags=re.I)
     t=re.sub(r"[ \t]+"," ",t); t=re.sub(r" ?\n ?","\n",t); t=re.sub(r"\s+([,.!?;:])",r"\1",t); t=re.sub(r"([,.!?;:])(?=[A-Za-z])",r"\1 ",t)
     t=re.sub(r"^[,.;:\s]+","",t)
-    t=re.sub(r"(^|\n)([a-z])",lambda m:m.group(1)+m.group(2).upper(),t)
+    t=re.sub(r"([.!?])(?=[,.!?])","",t)
+    t=re.sub(r"(^|\n|[.!?] )([a-z])",lambda m:m.group(1)+m.group(2).upper(),t)
     return t.strip(" ")
 
 # ---------------------------------------------------------------- usage ---

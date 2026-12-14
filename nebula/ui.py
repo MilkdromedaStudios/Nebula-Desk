@@ -1156,7 +1156,7 @@ class Preferences(GlassDialog):
         s.addWidget(setting_row("Language", "Auto-detect works for most people; picking yours is a little faster and more accurate.", self.voice_lang))
         s.addWidget(divider())
         self.dictation = Toggle(c.get("dictation", True)); s.addWidget(setting_row("Dictation",
-            "Hold Ctrl+Alt+D and speak to type into any app. Removes ums and understands “comma”, “period” and “new line”.", self.dictation))
+            "Hold Ctrl+Alt+D and speak to type into any app. Removes ums and understands “comma”, “question mark”, “new line” and a final “period”.", self.dictation))
         s.addWidget(divider())
         self.dictate_polish = Toggle(c.get("dictate_polish", False)); self.dictate_polish.setEnabled(self.dictation.isChecked()); self.dictation.toggled.connect(self.dictate_polish.setEnabled)
         s.addWidget(setting_row("Polish my dictation", "Fix grammar and punctuation with your AI provider before typing. One small request each time.", self.dictate_polish))
@@ -1638,6 +1638,11 @@ class Controller(QObject):
         except OSError: pass
         self.sync_menu(); self.apply_pet_presence()
         if not yes and not self.busy and self.cursor.isVisible() and not self.cursor.home: self.return_pet_now(force=True)
+    def cancel_homecoming(self):
+        """Stop a flight back into the bar, so the companion doesn't vanish on landing."""
+        c = self.cursor
+        if c.flight and c.flight.get("home"):
+            c.reset_motion(); c.scale = 1.0; c.spin = 0.0; c.home = False; c.wake(); c.update()
     def cursor_spot(self):
         """Where Nebula sits next to the mouse: below-right, flipping near screen edges."""
         pos = QCursor.pos(); scr = QGuiApplication.screenAt(pos) or self.qt.primaryScreen(); g = scr.availableGeometry()
@@ -1646,7 +1651,7 @@ class Controller(QObject):
     def companion_follow(self):
         """'Next to my cursor' mode: Nebula tags along with the mouse while idle."""
         if not self.cfg.get("pet_home") == "cursor" or self.busy or self.hidden or self.capturing or self.shell_open: return False
-        c = self.cursor; self.pet_return_timer.stop(); c.pet_mood = ""
+        c = self.cursor; self.pet_return_timer.stop(); c.pet_mood = ""; self.cancel_homecoming()
         if c.home or not c.isVisible():
             self.bar.companion_out = True; self.bar.refresh_status(); c.spawn(self.cursor_spot())
         c.set_follow(self.cursor_spot); return True
@@ -1865,7 +1870,7 @@ class Controller(QObject):
         self.listening = True; self.voice_cancel = False; self.voice_stop.clear(); self.pet_return_timer.stop()
         if mode == "ask": self.bar.set_listening("listening"); self.bar.flash_pet()
         # The companion comes to the mouse and shows a live waveform while it listens.
-        c = self.cursor; c.clear(); c.set_state("listening")
+        c = self.cursor; c.clear(); c.set_state("listening"); self.cancel_homecoming()
         if c.home or not c.isVisible():
             self.bar.companion_out = True; self.bar.refresh_status(); c.spawn(self.cursor_spot())
         c.set_follow(self.cursor_spot)
