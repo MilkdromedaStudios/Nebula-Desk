@@ -45,6 +45,8 @@ Set-Pref @{ DisableRealtimeMonitoring = $true }
 Set-Pref @{ DisableArchiveScanning = $false; DisableIOAVProtection = $false; DisableBehaviorMonitoring = $false; DisableScriptScanning = $false }
 Set-Pref @{ DisableBlockAtFirstSeen = $false; MAPSReporting = 'Advanced'; SubmitSamplesConsent = 'NeverSend' }
 Set-Pref @{ PUAProtection = 'Enabled' }
+# The runner image caps scans at a few percent of the CPU; let them use it all.
+Set-Pref @{ ScanAvgCPULoadFactor = 100; DisableCpuThrottleOnIdleScans = $true }
 
 Write-Host '== Updating signatures'
 & $mp -SignatureUpdate | Out-Host
