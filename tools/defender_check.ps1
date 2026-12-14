@@ -79,7 +79,9 @@ if ($Installer) {
   $dir = Join-Path $temp 'nebula-install-test'
   $log = Join-Path $temp 'nebula-install.log'
   try {
-    $proc = Start-Process -FilePath $setup -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$dir`"", "/LOG=`"$log`""
+    # Not Start-Process -Wait: that also waits for Nebula, which the installer launches and which keeps running.
+    $proc = Start-Process -FilePath $setup -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$dir`"", "/LOG=`"$log`""
+    if (!$proc.WaitForExit(600000)) { $proc | Stop-Process -Force; throw 'the installer did not finish within 10 minutes' }
     if (Test-Path $log) { Get-Content $log -Tail 25 | Out-Host }
     if ($proc.ExitCode -ne 0 -or !(Test-Path (Join-Path $dir 'NebulaDesk.exe'))) {
       $flagged.Add("$setup (install exit code $($proc.ExitCode))")
