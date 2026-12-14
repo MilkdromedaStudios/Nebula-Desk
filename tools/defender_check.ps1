@@ -1,0 +1,108 @@
+<#
+.SYNOPSIS
+  Checks Nebula Desk's files with Microsoft Defender the way a Windows 10/11 PC
+  would, and fails if anything is flagged.
+.DESCRIPTION
+  GitHub's Windows runners exclude their drives from Defender and turn most of
+  its protection off. This script restores home-PC settings: real-time and
+  cloud protection on, no exclusions, samples never sent. It updates the
+  signatures and makes sure Defender really catches the EICAR test file, then
+  scans every path given. With -Installer it also runs a silent install into
+  a temporary folder with real-time protection on. That is where people saw
+  "Operation did not complete successfully because the file contains a virus".
+#>
+param(
+  [string[]]$Path = @(),
+  [string]$Installer = ''
+)
+$ErrorActionPreference = 'Stop'
+$started = Get-Date
+$mp = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+if (!(Test-Path $mp)) { throw 'Microsoft Defender is not installed on this machine.' }
+$temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$flagged = [Collections.Generic.List[string]]::new()
+
+function Set-Pref([hashtable]$Pref) {
+  try { Set-MpPreference @Pref } catch { Write-Warning "Set-MpPreference $($Pref.Keys -join ', '): $_" }
+}
+
+Write-Host '== Restoring home-PC Defender settings'
+$policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
+if (Test-Path $policy) {
+  Get-ChildItem $policy -Recurse -ErrorAction SilentlyContinue | Out-Host
+  Remove-Item $policy -Recurse -Force -ErrorAction SilentlyContinue
+}
+$pref = Get-MpPreference
+foreach ($name in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') {
+  $items = [string[]]@(@($pref.$name) | Where-Object { $_ })
+  if ($items.Count) {
+    Write-Host "Removing $name exclusions: $($items -join ', ')"
+    $remove = @{}; $remove[$name] = $items
+    try { Remove-MpPreference @remove } catch { Write-Warning "Remove-MpPreference ${name}: $_" }
+  }
+}
+Set-Pref @{ DisableRealtimeMonitoring = $true }
+Set-Pref @{ DisableArchiveScanning = $false; DisableIOAVProtection = $false; DisableBehaviorMonitoring = $false; DisableScriptScanning = $false }
+Set-Pref @{ DisableBlockAtFirstSeen = $false; MAPSReporting = 'Advanced'; SubmitSamplesConsent = 'NeverSend' }
+Set-Pref @{ PUAProtection = 'Enabled' }
+
+Write-Host '== Updating signatures'
+& $mp -SignatureUpdate | Out-Host
+Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, AMEngineVersion, AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
+
+Write-Host '== Making sure Defender detects the EICAR test file'
+$probe = Join-Path $temp 'defender-probe.com'
+$eicar = 'WDVPIVAlQEFQWzRcUFpYNTQoUF4pN0NDKTd9JEVJQ0FSLVNUQU5EQVJELUFOVElWSVJVUy1URVNULUZJTEUhJEgrSCo='
+[IO.File]::WriteAllBytes($probe, [Convert]::FromBase64String($eicar))
+& $mp -Scan -ScanType 3 -File $probe -DisableRemediation | Out-Host
+$probeExit = $LASTEXITCODE
+Remove-Item $probe -Force -ErrorAction SilentlyContinue
+if ($probeExit -ne 2) { throw "Defender didn't flag the EICAR test file (exit $probeExit), so its verdicts here can't be trusted." }
+
+foreach ($item in $Path) {
+  $full = (Resolve-Path $item).Path
+  Write-Host "== Scanning $full"
+  & $mp -Scan -ScanType 3 -File $full -DisableRemediation | Out-Host
+  if ($LASTEXITCODE -eq 2) { $flagged.Add($full) }
+  elseif ($LASTEXITCODE -ne 0) { throw "Scanning $full failed (exit $LASTEXITCODE)." }
+}
+
+if ($Installer) {
+  Write-Host '== Installing with real-time protection on'
+  Set-Pref @{ DisableRealtimeMonitoring = $false }
+  Start-Sleep -Seconds 5
+  $on = (Get-MpComputerStatus).RealTimeProtectionEnabled
+  Write-Host "Real-time protection: $on"
+  $setup = (Resolve-Path $Installer).Path
+  $dir = Join-Path $temp 'nebula-install-test'
+  $log = Join-Path $temp 'nebula-install.log'
+  try {
+    $proc = Start-Process -FilePath $setup -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$dir`"", "/LOG=`"$log`""
+    if (Test-Path $log) { Get-Content $log -Tail 25 | Out-Host }
+    if ($proc.ExitCode -ne 0 -or !(Test-Path (Join-Path $dir 'NebulaDesk.exe'))) {
+      $flagged.Add("$setup (install exit code $($proc.ExitCode))")
+    } else {
+      Start-Sleep -Seconds 20
+      $app = Get-Process NebulaDesk -ErrorAction SilentlyContinue
+      Write-Host "Installed. Nebula Desk running 20 s later: $([bool]$app)"
+      $app | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+  } catch {
+    $flagged.Add("$setup ($($_.Exception.Message))")
+  }
+}
+
+Write-Host '== Defender detections during this check'
+$events = Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -ErrorAction SilentlyContinue |
+  Where-Object { $_.TimeCreated -ge $started -and $_.Id -in 1006, 1007, 1008, 1015, 1116, 1117, 1118, 1119 }
+foreach ($e in $events) {
+  Write-Host "--- $($e.TimeCreated) event $($e.Id)"
+  $e.Message | Out-Host
+}
+Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $started } | Format-List ThreatID, Resources, ActionSuccess | Out-Host
+Get-MpThreat -ErrorAction SilentlyContinue | Format-List ThreatName, ThreatID, SeverityID | Out-Host
+
+if ($flagged.Count) {
+  throw "Microsoft Defender flagged: $($flagged -join '; ')"
+}
+Write-Host 'Microsoft Defender found nothing.'
