@@ -1,6 +1,6 @@
 #define AppName "Nebula Desk"
 #ifndef AppVersion
-  #define AppVersion "0.10.1"
+  #define AppVersion "0.12.1"
 #endif
 [Setup]
 AppId={{8A7DCA0E-678C-4D88-ACD7-AE837E30A22A}
@@ -8,6 +8,11 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 VersionInfoVersion={#AppVersion}
+VersionInfoCompany=Milkdromeda Studios
+VersionInfoDescription={#AppName} Setup
+VersionInfoProductName={#AppName}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoCopyright=Copyright (c) 2026 Milkdromeda Studios
 AppPublisher=Milkdromeda Studios
 AppPublisherURL=https://github.com/MilkdromedaStudios/Nebula-Desk
 DefaultDirName={localappdata}\Programs\Nebula Desk

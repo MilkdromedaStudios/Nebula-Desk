@@ -3,7 +3,7 @@ import json, math, re, struct
 from dataclasses import dataclass, replace
 
 VISION="qwen/qwen3.8-27b"
-TEXT=("openai/gpt-oss-20b","openai/gpt-oss-120b")
+TEXT=("openai/gpt-oss-120b","openai/gpt-oss-20b")   # the larger model knows far more; same free-tier limits
 @dataclass(frozen=True)
 class Shape:
     """Something Nebula draws on screen to point the way."""
@@ -410,6 +410,8 @@ def request_policy(prompt,history=()):
     """
     q=" ".join(str(prompt).lower().split())
     if smalltalk_reply(q): return False,False,False
+    from .locate import wants_locate
+    if wants_locate(q): return True,False,True   # "circle the play button": look, and read the app's controls
     action=wants_action(q)
     direct=bool(re.search(r"\b(my screen|on (?:my|the) (?:screen|monitor|display)|screenshot|what am i looking at|which button|click here|show me where|point (?:to|at)|look at (?:my|the|this)|(?:this|that|these|those) (?:window|page|screen|error|warning|popup|dialog|button|icon|menu|tab|app|file|folder|image|picture|chart|graph|table|document|spreadsheet))\b",q))
     ambiguous=bool(re.search(r"^(?:what(?:'s| is| does)|how|why|is|can|could|explain|fix|read|summari[sz]e|translate|describe)\b.{0,100}\b(?:this|that|it|here|the other one)\b",q))
@@ -665,7 +667,8 @@ def screen_hint(prompt):
     Long or multi-line prompts (pasted code, text) always go to the router."""
     p=str(prompt)
     if len(p)>160 or "\n" in p.strip(): return False
-    return bool(_SCREEN.search(" ".join(p.lower().split())))
+    from .locate import wants_locate
+    return bool(_SCREEN.search(" ".join(p.lower().split()))) or wants_locate(p)
 
 ROUTER_MODELS=("openai/gpt-oss-20b","openai/gpt-oss-120b")
 ROUTER_SYSTEM="""Decide whether answering the user's request needs a screenshot of their screen. Reply with JSON only: {"screen": true} or {"screen": false}.

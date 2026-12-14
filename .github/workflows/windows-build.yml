@@ -3,6 +3,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Also check a published release with Microsoft Defender (tag, such as v0.12.0)'
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -18,11 +23,49 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m pip install -r requirements.txt
+      # PyInstaller's stock bootloader is shared with countless other programs,
+      # malware included, so Defender's machine-learning detections often flag
+      # it. Compiling our own gives NebulaDesk.exe a bootloader of its own.
+      - name: Install PyInstaller with its bootloader compiled here
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: '1'
+        run: python -m pip install --no-binary pyinstaller --no-cache-dir pyinstaller
+      - name: Check the bootloader was compiled here
+        shell: pwsh
+        run: ./tools/check_bootloader.ps1
       - run: python -m compileall -q main.py nebula
       - run: python -m unittest discover -s tests -v
-      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name NebulaDesk --icon assets/nebula.ico --collect-all rapidocr_onnxruntime --collect-all onnxruntime --collect-all uiautomation --hidden-import keyring.backends.Windows main.py
+      - run: python tools/version_info.py build/version_info.txt
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --noupx --name NebulaDesk --icon assets/nebula.ico --version-file build/version_info.txt --collect-all rapidocr_onnxruntime --collect-all onnxruntime --collect-all uiautomation --hidden-import keyring.backends.Windows main.py
+      - name: Package installer and portable ZIP
+        shell: pwsh
+        run: ./tools/package.ps1 -Version (python -c "import nebula; print(nebula.__version__)").Trim()
+      - name: Check with Microsoft Defender
+        timeout-minutes: 30
+        shell: pwsh
+        run: ./tools/defender_check.ps1 -Path payload, release -Installer release/NebulaDesk-Setup-x64.exe
       - uses: actions/upload-artifact@v4
         with:
           name: NebulaDesk-${{ matrix.os }}-x64
-          path: dist/NebulaDesk/
+          path: release/
+  published:
+    if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+    runs-on: windows-2025
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download $env:TAG --repo "${{ github.repository }}" --dir published
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't download $env:TAG" }
+          Expand-Archive published/NebulaDesk-Portable-x64.zip -DestinationPath published/portable
+          Get-Item published/portable/NebulaDesk.exe | Select-Object -ExpandProperty VersionInfo | Format-List | Out-Host
+      - name: Check with Microsoft Defender
+        timeout-minutes: 30
+        shell: pwsh
+        run: ./tools/defender_check.ps1 -Path published -Installer published/NebulaDesk-Setup-x64.exe

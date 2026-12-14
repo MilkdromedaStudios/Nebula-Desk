@@ -8,6 +8,7 @@ from .core import choose_model, parse_plan, allowed_actions, screen_hint, parse_
 from .groq import RateLimited, RequestCancelled, check, api_error, request_with_retry
 from .providers import suggest, as_api
 from . import skills
+from .locate import locate_request, clear_winner, found_plan, parse_bbox, zoom_window, unzoom, FIND_SYSTEM
 
 MAX_TOOL_ROUNDS = 3     # model turns that may call tools before it must answer
 MAX_CALLS = 2           # tool calls run per turn
@@ -32,7 +33,8 @@ Rules:
 - "today" in the request is the real current date. Your training data is older than that, so never assume an earlier year. For anything that may have changed since your training (latest versions, "best" or top-ranked things, benchmarks, news, prices, who holds a role, release dates), use web_search when it is offered; otherwise say your information may be out of date.
 - Answer casual conversation directly. Never inspect an app, use a screenshot, or search the web unless the user's request needs that information. Do not search for details merely because they appear on screen. Never put private screen text into a web query.
 - Up to six steps; keep each text under 200 characters, plain and concrete. Be direct and kind. Don't end with a yes/no question; when it fits, end with one short idea of what they could try next.
-- Pointing: prefer element_id (like "e12") from inspect_app; else an OCR target_id; else x/y in 0..1000 relative to the screenshot. Use null when there is no target. "label" names what you point at in 1-3 words.
+- Pointing: prefer element_id (like "e12") from app_controls or inspect_app (likely_targets are the controls whose names fit the request best); else an OCR target_id; else x/y in 0..1000 relative to the screenshot. Use null when there is no target. "label" names what you point at in 1-3 words.
+- Finding things: look carefully at the whole screenshot. Icons count as much as text: play is usually a triangle ▶, pause ⏸, settings a gear ⚙, close ✕, more options ⋮ or …, menu ☰, search a magnifying glass, notifications a bell. Don't say something isn't there until you've checked app_controls and the screenshot; if it really isn't visible, say what you do see and where it usually is.
 - Actions: only when the request says actions_allowed=true. Otherwise action must be null and you only point and explain. Never act on your own initiative, never "helpfully" do extra steps, and never claim you did something you did not.
 - When allowed, action is one of: click, double_click, right_click (need an element_id or a screenshot point), scroll (value: notches, negative = down), type (value: exact text), key (value like "enter", "ctrl+s", "tab"; the Windows key is not available), launch (value: app name as shown in Start), wait (value: milliseconds, max 3000).
 - Use the fewest actions that do exactly what was asked.
@@ -150,6 +152,38 @@ class Agent:
         check(r)
         return " ".join(str(r.json().get("text", "")).split())
 
+    def find_on_screen(self, api, model, image, target):
+        """Ask the vision model where target is, then look again at a zoomed-in
+        crop around its answer to pin it down. (l, t, r, b) in 0..1, or None."""
+        box = self._locate(api, model, image, target)
+        if box is None: return None
+        if box[2] - box[0] < .12 and box[3] - box[1] < .12:
+            win = zoom_window(box, image.size)
+            try: fine = self._locate(api, model, image.crop(win), target, zoomed=True)
+            except (RateLimited, RequestCancelled): raise
+            except Exception: fine = None
+            if fine: box = unzoom(fine, win, image.size)
+        return box
+
+    def _locate(self, api, model, image, target, zoomed=False):
+        im = image.copy()
+        if zoomed and max(im.size) < 768:
+            k = 768 / max(im.size); im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+        else: im.thumbnail((768, 768) if zoomed else (1600, 1600))
+        out = io.BytesIO(); im.save(out, "JPEG", quality=88)
+        ask = f"Find: {target.phrase}" + (" (this image is a zoomed-in part of the screen)" if zoomed else "")
+        content = [dict(type="text", text=ask), dict(type="image_url", image_url={"url": "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()})]
+        payload = dict(model=model, temperature=0, messages=[dict(role="system", content=FIND_SYSTEM), dict(role="user", content=content)],
+                       **self.limit(api, 2000 if THINKS.search(model) else 400))
+        if "gpt-oss" in model: payload["reasoning_effort"] = "low"
+        if (api.base, model) not in self.no_json: payload["response_format"] = {"type": "json_object"}
+        r = request_with_retry(requests.post, api.base + "/chat/completions", headers=api.headers(), json=payload, timeout=(10, 60))
+        if r.status_code in (400, 422) and "response_format" in payload:
+            self.no_json.add((api.base, model)); payload.pop("response_format")
+            r = request_with_retry(requests.post, api.base + "/chat/completions", headers=api.headers(), json=payload, timeout=(10, 60))
+        check(r)
+        return parse_bbox(r.json()["choices"][0]["message"].get("content") or "")
+
     def ask(self, api, prompt, raw, history, ocr_enabled, allow_actions=False, toolbox=None, extra=None):
         """raw: one screenshot (bytes), several (a list, the mouse's screen
         first) or None. extra: more request context (memories, guide,
@@ -164,6 +198,22 @@ class Agent:
         boxes = []; note = ""
         images = [Image.open(io.BytesIO(r)).convert("RGB") for r in shots]
         image = images[0] if images else None
+        # "Circle the play button", "where's the settings icon?": find it in the
+        # app's controls first (instant, exact, free), then by looking.
+        guided = bool(extra.get("guide") or extra.get("autopilot"))
+        target = None if extra.get("guide") else locate_request(prompt)
+        ranked = []
+        if target and toolbox and toolbox.controls:
+            try: ranked = toolbox.scan(target)
+            except Exception: ranked = []
+        if target and target.verb != "act" and not guided:
+            best = clear_winner(ranked)
+            if best: return found_plan(target, best["rect"], True, best.get("name", "")), "On-screen controls", ""
+            if image is not None and send_image:
+                try: box = self.find_on_screen(api, model, image, target)
+                except (RateLimited, RequestCancelled): raise
+                except Exception: box = None
+                if box: return found_plan(target, box), model, ""
         if image is not None and ocr_enabled:
             try:
                 import numpy as np
@@ -187,6 +237,10 @@ class Agent:
         ctx = dict(today=today_context(), request=prompt, actions_allowed=bool(allow_actions), screenshot=image is not None, previous_turns=[dict(user=str(h.get("user", ""))[:300], assistant=str(h.get("assistant", ""))[:400]) for h in list(history)[-3:] if isinstance(h, dict)],
                    ocr_observations=boxes, tools=tools)
         if toolbox and toolbox.app: ctx["app"] = dict(name=toolbox.app, title=toolbox.title[:120])
+        if toolbox and toolbox.listing:
+            ctx["app_controls"] = toolbox.listing
+            likely = [f"e{i + 1}" for i, (sc, _) in enumerate(ranked[:3]) if sc >= .5]
+            if likely: ctx["likely_targets"] = likely
         if learned: ctx["learned_skills"] = learned
         style = REPLY_STYLES.get(str(extra.pop("reply_style", "") or ""), "")
         if style: ctx["reply_style"] = style

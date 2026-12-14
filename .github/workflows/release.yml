@@ -43,33 +43,37 @@ jobs:
           "skip=$($skip.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           if ($skip) { "v$v is already released; nothing to do." }
       - if: steps.version.outputs.skip != 'true'
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: python -m pip install -r requirements.txt
+      # PyInstaller's stock bootloader is shared with countless other programs,
+      # malware included, so Defender's machine-learning detections often flag
+      # it. Compiling our own gives NebulaDesk.exe a bootloader of its own.
+      - if: steps.version.outputs.skip != 'true'
+        name: Install PyInstaller with its bootloader compiled here
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: '1'
+        run: python -m pip install --no-binary pyinstaller --no-cache-dir pyinstaller
+      - if: steps.version.outputs.skip != 'true'
+        name: Check the bootloader was compiled here
+        shell: pwsh
+        run: ./tools/check_bootloader.ps1
       - if: steps.version.outputs.skip != 'true'
         run: python -m compileall -q main.py nebula
       - if: steps.version.outputs.skip != 'true'
         run: python -m unittest discover -s tests -v
       - if: steps.version.outputs.skip != 'true'
-        run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name NebulaDesk --icon assets/nebula.ico --collect-all rapidocr_onnxruntime --collect-all onnxruntime --collect-all uiautomation --hidden-import keyring.backends.Windows main.py
+        run: python tools/version_info.py build/version_info.txt
+      - if: steps.version.outputs.skip != 'true'
+        run: python -m PyInstaller --noconfirm --clean --windowed --onedir --noupx --name NebulaDesk --icon assets/nebula.ico --version-file build/version_info.txt --collect-all rapidocr_onnxruntime --collect-all onnxruntime --collect-all uiautomation --hidden-import keyring.backends.Windows main.py
       - if: steps.version.outputs.skip != 'true'
         name: Package installer and portable ZIP
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (!(Test-Path 'dist/NebulaDesk/NebulaDesk.exe')) { throw 'PyInstaller output missing' }
-          Move-Item dist/NebulaDesk payload
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (!(Test-Path $iscc)) {
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
-          }
-          New-Item -ItemType Directory -Path release -Force | Out-Null
-          & $iscc "/DAppVersion=$env:VERSION" 'installer/nebula.iss'
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path 'release/NebulaDesk-Setup-x64.exe')) { throw 'Installer compilation failed' }
-          Compress-Archive -Path payload/* -DestinationPath release/NebulaDesk-Portable-x64.zip -CompressionLevel Optimal -Force
-          Get-ChildItem release -File | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($_.Name)" | Out-File -FilePath release/SHA256SUMS.txt -Append -Encoding ascii
-          }
+        run: ./tools/package.ps1 -Version $env:VERSION
+      # Never publish something Windows would call a virus.
+      - if: steps.version.outputs.skip != 'true'
+        name: Check with Microsoft Defender
+        timeout-minutes: 30
+        shell: pwsh
+        run: ./tools/defender_check.ps1 -Path payload, release -Installer release/NebulaDesk-Setup-x64.exe
       - if: steps.version.outputs.skip != 'true'
         name: Publish GitHub release
         shell: pwsh
