@@ -158,3 +158,11 @@ Automated tests cover pure logic, model selection, malformed coordinates, multi-
 - "who are you?", "what can you do?" and "what version are you?" answer instantly, even with no key. "how do I make you read everything aloud?" goes to the provider and the answer offers to switch it, or switches it when asked to.
 - With drawing on, an answer that points at something draws a circle around it (around the control's own bounds in an app). With drawing off, there are no circles.
 
+## v0.13.1 checks
+
+- Fresh profile: the tour starts by itself. Nebula greets you mid-screen, circles your mouse pointer, circles the search bar, then opens **Meet Nebula** and flies to each of the eight cards in turn. Each card lights up and its title gets a pen circle while Nebula explains it, background agents included. The examples row gets a box, the tray icon a circle (or the bottom-right corner if Windows doesn't report where the icon is), and Nebula signs off in the middle of the screen.
+- Bubbles never hide the card being talked about. Drawings sit above the window, and the window stays put. Check at 100%, 150% and 200% DPI and on a 1366×768 screen.
+- **Next ›** skips ahead at once. **Skip the tour**, Esc, Tray → Stop, and closing the window all end the tour cleanly: no stray bubble or drawing, and the companion goes back to following the mouse. On a fresh profile, the screen vision question follows about 1.5 s later.
+- After the tour the window stays open with **Replay the tour** and **Get started**. Clicking an example ("Circle the Start button", "agent: find three great sci-fi books") closes the window and runs it.
+- Tray → Help → **What can Nebula do?** opens the window without a tour. Typing "what can you do?" still answers in bubbles.
+

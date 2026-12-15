@@ -3,7 +3,7 @@
 # Nebula Desk
 
 **A second cursor for your Windows desktop.**  
-Milkdromeda Studios · v0.13.0 · Windows 10/11 x64
+Milkdromeda Studios · v0.13.1 · Windows 10/11 x64
 
 Nebula is a tray-first AI desktop buddy. It tags along next to your mouse with its own animated cursor, adopts the taskbar Search box as a smart search bar, sees your screens when you allow it, and points the way: it walks you through tasks one step at a time, draws on your screen, and can click and type for you, but only when you ask. Hold a key to talk to it or to dictate into any app. It remembers what you tell it, reminds you, and runs background agents that research, write and organize while you keep working.
 
@@ -12,6 +12,8 @@ Nebula is a tray-first AI desktop buddy. It tags along next to your mouse with i
 **0.12.1:** finds what you name on screen, icons included ("circle the play button") · answers with Groq's larger model by default · every build is checked with Microsoft Defender before release.
 
 **0.13:** follows your cursor by default · knows who it is and what it can do, and changes its own settings when you ask ("stop following me", "open voice settings") · circles whatever it points at · tray menu and Settings sorted into categories, with a settings search.
+
+**0.13.1:** a new guided tour and a **Meet Nebula** window that shows everything Nebula can do, by category, with examples to try.
 
 <p align="center"><img src="docs/preview-search.png" width="640" alt="Smart search bar"></p>
 
@@ -38,7 +40,7 @@ Nebula Desk isn't code-signed yet, so Windows doesn't know who published it:
 2. Run `setup.bat` once. For later launches, double-click `run.vbs` (no console).
 3. Right-click the Nebula tray icon → Settings and paste a [Groq API key](https://console.groq.com/keys).
 4. Click the Nebula search box on the taskbar or press **Ctrl+Alt+Space**. After the tour, Nebula asks once whether it may see your screen (Screen vision): say yes for screen-aware pointing. Change it any time from Tray → **Assistant**.
-5. First launch plays a short tour; Tray → **Help** → **Take the tour** shows it again. Ask "what can you do?" for a quick rundown.
+5. First launch plays a guided tour of about a minute. Nebula introduces itself, opens its **Meet Nebula** window and circles each thing it can do, background agents included. **Next ›** speeds it up; Esc or **Skip the tour** ends it. Tray → **Help** → **Take the tour** replays it, and **Help** → **What can Nebula do?** opens the window any time. Click an example in it to try it straight away.
 
 | Shortcut | What it does |
 | --- | --- |

@@ -1584,7 +1584,7 @@ class Controller(QObject):
         # Walkthroughs, autopilot, drawing, memory, reminders and background agents.
         self.capture_rects = []; self.capture_screens = []; self.guide = None; self.guide_wait = None; self.auto = None; self.plan_done = None
         self.guide_wish = 0; self.round_acted = False; self.acted_step = None; self.round_screen = False; self.pending = ""; self.target_fg = None; self.allow = False
-        self.apps_allowed = (); self.round_n = 0; self.last_step = ""; self.hub = None; self.usage_warned = {}
+        self.apps_allowed = (); self.round_n = 0; self.last_step = ""; self.hub = None; self.usage_warned = {}; self.welcome = None; self.touring = None
         self.voice_mode = "ask"; self.voice_hold = threading.Event(); self.hold_vk = None; self.hold_since = 0.0; self.dictate_target = None
         self.memory = MEMORY; self.reminders = REMINDERS; self.routines = ROUTINES; self.notes_path = integrations.NOTES
         self.history = load_history()
@@ -1629,7 +1629,7 @@ class Controller(QObject):
         sub.addAction("Memory…", lambda: self.open_hub("Memory"))
         sub = self.help_menu = menu(m, "Help")
         sub.addAction("Take the tour", self.tour)
-        sub.addAction("What can Nebula do?", lambda: self.submit("what can you do?"))
+        sub.addAction("What can Nebula do?", lambda: self.open_welcome())
         sub.addAction("Last reply / code", self.show_code)
         sub.addSeparator()
         self.update_action = sub.addAction("Check for updates", lambda: self.check_updates(manual=True))
@@ -1795,6 +1795,7 @@ class Controller(QObject):
     def frame(self):
         """16 ms: follow taskbar slides; Esc stops actions, walkthroughs and autopilot;
         watch hold-to-talk keys and the user's clicks during a walkthrough."""
+        if self.touring and windows.escape_down(): self.end_tour(skipped=True)
         if self.busy and (self.acting or self.bar.retrying or self.guide or self.auto) and windows.escape_down():
             self.abort("Okay, I stopped the walkthrough." if self.guide else "Stopped. You pressed Esc.")
         if self.listening and windows.escape_down(): self.voice_cancel = True; self.voice_stop.set()
@@ -2369,6 +2370,7 @@ class Controller(QObject):
         self.out(lambda: self.cursor.message(text, self.retreat, hold=2600, badge=badge))
     def abort(self, text="Stopped."):
         self.speaker.stop()
+        if self.touring: self.end_tour(skipped=True); return
         if not self.busy: return
         self.round_cancel.set(); self.round_active=False; self.capturing=False
         self.steps = []; self.acting = False; self.say_and_leave(text)
@@ -2631,30 +2633,109 @@ class Controller(QObject):
         try: settings.save(self.cfg)
         except OSError: pass
         self.sync_menu()
+    # A tour of who Nebula is and what it can do: Nebula flies around the
+    # screen and around its "Meet Nebula" window, circling each thing it
+    # talks about. Next › / Skip on the window, Esc or Stop end it early.
+    TOUR_SECTIONS = dict(
+        see="I can see your screen when you let me. Name anything, like “circle the play button”, and I'll find it and draw around it, just like this.",
+        guide="Say “walk me through…” and I'll show you one step at a time, then wait while you do it before showing the next one.",
+        act="Ask me to click, type or open apps and I'll do it for you, round after round until it's done. Press Esc any time to stop me.",
+        voice="Hold Ctrl+Alt+V to talk to me instead of typing. Hold Ctrl+Alt+D to dictate into any app. I can read my answers aloud, too.",
+        remember="Tell me “remember…” and I'll keep it. I set reminders, take notes, and draft emails, events and Notion pages for you to check.",
+        agents="Got something bigger? Say “agent:” and a task. A background agent works on it while you carry on, then tells you what it found. Routines run them on a schedule.",
+        web="I search the web when an answer may have changed, list my sources, and read your apps' buttons and menus to find my way around.",
+        you="And I'm yours to shape. Tell me “stop following me”, “be brief” or “open voice settings” and I'll change myself.",
+    )
     def tour(self):
-        """A short guided tour: what Nebula does and how to call it."""
+        """A guided introduction: who Nebula is, then everything it can do."""
         if self.busy or self.listening: return
         self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout(); self.stop_action.setEnabled(True)
-        g = self.qt.primaryScreen().availableGeometry(); c = QPointF(g.center()); bar = QPointF(self.bar.home_point())
+        scr = self.qt.primaryScreen(); g = scr.availableGeometry(); c = QPointF(g.center())
+        def bar_rect():
+            r = QRectF(self.bar.geometry()); return r if r.width() > 0 else QRectF(self.bar.home_point().x() - 60, self.bar.home_point().y() - 16, 120, 32)
+        def tray_rect():
+            r = QRectF(self.tray.geometry()) if self.tray else QRectF()
+            return r if r.width() > 0 and QGuiApplication.screenAt(r.center().toPoint()) else QRectF(g.right() - 150, g.bottom() - 6, 36, 36)
+        def beside(r, dx=26):
+            """Just right of a rectangle (left of it near the screen's right edge)."""
+            x = r.right() + dx if r.right() + dx + 300 < g.right() else r.left() - dx
+            return QPointF(x, max(g.top() + 30, min(g.bottom() - 40, r.center().y())))
+        def above(r, dy=70): return QPointF(min(max(r.center().x(), g.left() + 40), g.right() - 340), r.top() - dy if r.top() - dy > g.top() + 30 else r.bottom() + dy)
+        def header(key):
+            """The badge and title at the top of one card: what gets circled."""
+            r = self.welcome.card_rect(key) if self.welcome else QRectF()
+            return QRectF(r.left() + 4, r.top() + 4, min(r.width() * .62, 250), 40) if r.width() > 0 else QRectF()
+        def ring(r, label=""): return [("circle", r, None, label)] if r.width() > 0 else []
+        def mouse(): p = QCursor.pos(); return QRectF(p.x() - 18, p.y() - 18, 36, 36)
         steps = [
-            (c, "Hi, I'm Nebula, your desktop buddy. I'll tag along next to your cursor. Ask me anything about your screen and I'll point the way.", ""),
-            (bar + QPointF(0, -70) if bar.y() > g.center().y() else bar + QPointF(0, 70), "Type here, or press Ctrl+Alt+Space from anywhere. Hold Ctrl+Alt+V to talk to me instead.", "Ask"),
-            (c + QPointF(-160, 60), "Say “walk me through…” and I'll show one step at a time, wait for you to do it, then show the next.", "Guide"),
-            (c + QPointF(160, -40), "I can draw on your screen too, to circle and point at things. Hold Ctrl+Alt+D to dictate into any app.", "Draw"),
-            (c, "Try “remind me to stretch in 20 minutes”, or “agent: research quiet dishwashers” to have me work in the background.", "More"),
-            (c, "Ask me about myself, or tell me to change: “stop following me”, “open voice settings”. Everything else is in my tray menu.", "You"),
+            dict(at=lambda: c, badge="Hello", hold=4200,
+                 text="Hi! I'm Nebula, your desktop buddy from Milkdromeda Studios. Let me show you around. It takes about a minute, and Esc skips it."),
+            dict(at=lambda: self.cursor_spot(), badge="Hello", marks=lambda: ring(mouse(), "you"),
+                 text="I live right next to your cursor and tag along as you move, so I'm always close when you need me. I never get in the way of your clicks."),
+            dict(at=lambda: above(bar_rect()), badge="Ask", marks=lambda: ring(bar_rect(), "ask here"),
+                 text="This is my search bar. Click it, or press Ctrl+Alt+Space from anywhere, and ask me anything. It finds apps and settings too."),
+            dict(before=lambda: self.open_welcome(touring=True), at=lambda: beside(QRectF(self.welcome.frameGeometry()) if self.welcome else QRectF(c, c), 8), badge="Meet me",
+                 text="Here's everything I can do, all in one place. I'll walk you through it. Press Next to go faster."),
         ]
-        demo = [("circle", QRectF(c.x() + 100, c.y() - 90, 140, 60), None, "like this")]
-        def run(i=0):
-            if not self.busy: return
-            if i >= len(steps): self.finish(); self.retreat(); QTimer.singleShot(1500, self.offer_vision); return
-            point, text, badge = steps[i]
+        from .welcome import SECTIONS
+        for key, _glyph, title, _bullets in SECTIONS:
+            steps.append(dict(before=lambda key=key: self.welcome and self.welcome.highlight(key), at=lambda key=key: beside(header(key)),
+                              marks=lambda key=key, title=title: ring(header(key), title), badge=title, hold=4600, text=self.TOUR_SECTIONS.get(key, title)))
+        steps += [
+            dict(before=lambda: self.welcome and self.welcome.highlight(None), at=lambda: above(self.welcome.examples_rect() if self.welcome else QRectF(c, c), 60), badge="Try it",
+                 marks=lambda: ([("box", self.welcome.examples_rect().adjusted(-6, -6, 6, 6), None, "")] if self.welcome else []),
+                 text="Want to try? Click one of these and I'll do it right away. You can also just type or say anything."),
+            dict(at=lambda: above(tray_rect(), 90), badge="Menu", marks=lambda: ring(tray_rect(), "my menu"),
+                 text="Everything else lives in my tray icon: Assistant, Companion, Hub, Help and Settings. Right-click it any time."),
+            dict(at=lambda: c, badge="Ready", hold=4200,
+                 text="That's me! Close the window when you're ready. Help → Take the tour shows this again, and you can always ask “what can you do?”."),
+        ]
+        n = len(steps); tour = self.touring = dict(i=0, gen=0)
+        def run(i):
+            if self.touring is not tour or not self.busy: return
+            if i >= n: self.end_tour(); return
+            tour["i"] = i; tour["gen"] += 1; gen = tour["gen"]; st = steps[i]
+            self.sketch.clear()
+            if st.get("before"): st["before"]()
             def say():
-                if badge == "Draw" and self.cfg.get("draw", True): self.sketch.draw(demo)
-                elif i == len(steps) - 1: self.sketch.clear()
-                self.cursor.message(text, lambda: run(i + 1), hold=3600, badge=badge, step=f"{i + 1}/{len(steps)}")
-            self.cursor.go((point.x(), point.y()), say)
+                if self.touring is not tour or tour["gen"] != gen: return
+                marks = st["marks"]() if st.get("marks") and self.cfg.get("draw", True) else []
+                if marks: self.sketch.draw(marks)
+                self.cursor.message(st["text"], lambda: run(i + 1), hold=st.get("hold", 3800), badge=st.get("badge", ""), step=f"{i + 1}/{n}")
+            # Windows need a moment to lay out before their parts can be found.
+            QTimer.singleShot(260 if st.get("before") else 0, lambda: tour["gen"] == gen and self.touring is tour and self.cursor.go(st["at"](), say))
+        tour["run"] = run
         self.out(lambda: run(0))
+    def tour_next(self):
+        """Next › on the window: skip to the next part of the tour."""
+        t = self.touring
+        if not t: return
+        self.cursor.clear(); t["run"](t["i"] + 1)
+    def end_tour(self, skipped=False):
+        if not self.touring: return
+        self.touring = None; self.cursor.clear(); self.sketch.clear()
+        if self.welcome: self.welcome.set_touring(False); self.welcome.highlight(None)
+        self.finish(); self.retreat()
+        QTimer.singleShot(1500, self.offer_vision)
+    def open_welcome(self, touring=False):
+        """“Meet Nebula”: everything Nebula can do, in bullet points by category."""
+        from .welcome import Welcome
+        w = self.welcome
+        if not w or not w.isVisible():
+            w = self.welcome = Welcome(__version__); w.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            w.tried.connect(self.try_example); w.replay.connect(self.tour); w.advance.connect(self.tour_next)
+            w.skipped.connect(lambda: self.end_tour(skipped=True)); w.finished.connect(self.welcome_closed)
+            w.place_on(QGuiApplication.screenAt(QCursor.pos()) or self.qt.primaryScreen())
+        w.set_touring(touring); w.highlight(None); w.show(); w.raise_(); w.activateWindow()
+        return w
+    def welcome_closed(self, _=None):
+        self.welcome = None
+        if self.touring: self.end_tour(skipped=True)
+    def try_example(self, text):
+        """An example clicked in the window: close it and ask Nebula."""
+        if self.touring: self.end_tour(skipped=True)
+        if self.welcome: self.welcome.accept()
+        QTimer.singleShot(300, lambda: self.submit(text))
     def demo(self): self.tour()
 
     # --------------------------------------------------------------- data ---
