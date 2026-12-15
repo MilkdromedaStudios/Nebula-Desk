@@ -42,6 +42,8 @@ Nebula Desk isn't code-signed yet, so Windows doesn't know who published it:
 4. Click the Nebula search box on the taskbar or press **Ctrl+Alt+Space**. After the tour, Nebula asks once whether it may see your screen (Screen vision): say yes for screen-aware pointing. Change it any time from Tray → **Assistant**.
 5. First launch plays a guided tour of about a minute and a half. Nebula introduces itself, opens its **Meet Nebula** window and circles each thing it can do, background agents included. **Next ›** speeds it up; Esc or **Skip the tour** ends it. Tray → **Help** → **Take the tour** replays it, and **Help** → **What can Nebula do?** opens the window any time. Click an example in it to try it straight away.
 
+<p align="center"><img src="docs/preview-tour.png" width="640" alt="The tour: Nebula circles the Background agents card of its Meet Nebula window and explains it"></p>
+
 | Shortcut | What it does |
 | --- | --- |
 | **Ctrl+Alt+Space** | Ask Nebula (focus the search bar) |
