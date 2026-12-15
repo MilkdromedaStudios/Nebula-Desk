@@ -1,6 +1,6 @@
 #define AppName "Nebula Desk"
 #ifndef AppVersion
-  #define AppVersion "0.12.1"
+  #define AppVersion "0.13.0"
 #endif
 [Setup]
 AppId={{8A7DCA0E-678C-4D88-ACD7-AE837E30A22A}

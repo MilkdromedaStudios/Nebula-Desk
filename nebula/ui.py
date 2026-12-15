@@ -8,7 +8,8 @@ from PySide6.QtGui import (QCursor, QGuiApplication, QColor, QPainter, QPen, QRe
                            QTextLayout, QTextOption)
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout,
                                QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QPlainTextEdit, QSpinBox,
-                               QFileIconProvider, QScrollArea, QFrame, QAbstractButton)
+                               QFileIconProvider, QScrollArea, QFrame, QAbstractButton, QListWidget, QListWidgetItem,
+                               QStackedWidget)
 from . import settings, windows, brand, updater, skills, voice, providers, groq, __version__
 from .tools import Toolbox
 from .core import (duration, screen_point, physical_point, valid_search, logical_cover, search_mode, shift_rect,
@@ -17,6 +18,7 @@ from .core import (duration, screen_point, physical_point, valid_search, logical
                    wants_guide, agent_request, memory_command, parse_reminder, routine_request, describe_schedule, fmt_when, clean_dictation, low_usage,
                    follow_target, app_intents)
 from .agent import Agent, RateLimited
+from .selfknow import self_command, about_self, about_reply, describe as describe_change
 from .agents import Agents
 from .reminders import REMINDERS, ROUTINES
 from .memory import STORE as MEMORY, load_history, save_history, clear_history
@@ -382,7 +384,7 @@ class Cursor(QWidget):
                 d = goal - self.tipf; dist = math.hypot(d.x(), d.y())
                 if dist > 2000: self.tipf = QPointF(goal)        # jumped to another monitor
                 elif dist > .4:
-                    k = min(1.0, dt * 9.0); step = d * k; self.tipf += step; moving = dist > 3; calm = False
+                    k = min(1.0, dt * 14.0); step = d * k; self.tipf += step; moving = dist > 3; calm = False
                     self.tilt += (max(-18.0, min(18.0, step.x() / max(dt, .001) / 60.0)) - self.tilt) * min(1.0, dt * 10)
                 self.move(self.tipf.toPoint() - self.hot)
         if not moving:
@@ -1061,17 +1063,42 @@ class Hotkey(QAbstractNativeEventFilter):
 # ============================================================= settings ===
 
 class Preferences(GlassDialog):
-    def __init__(self, app):
-        super().__init__("Nebula settings"); self.app = app; c = app.cfg; self.setFixedWidth(520 + SHADOW * 2)
-        # Sections scroll inside the dialog so it fits any screen and scaling.
-        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
-        inner = QWidget(); b = QVBoxLayout(inner); b.setContentsMargins(0, 0, 6, 0); b.setSpacing(10)
-        self.scroll.setWidget(inner); self.body.addWidget(self.scroll, 1); self.sections = b
-        def section(name):
-            l = QLabel(name.upper()); l.setObjectName("section"); b.addWidget(l)
-            f, lay = card(); b.addWidget(f); return lay
+    # Categories in the sidebar, in order: (name, one-line description).
+    PAGES = (("Assistant", "What Nebula does for you, and how much it says."),
+             ("AI provider", "Who answers your questions, and with which model."),
+             ("Companion", "Where Nebula waits, how it moves and how it looks."),
+             ("Voice", "Talking to Nebula, dictation, and Nebula talking back."),
+             ("Tools and apps", "The web, the app you're using, email, calendar and Notion."),
+             ("Memory and agents", "What Nebula remembers, and work it does in the background."),
+             ("Search bar", "Where the search bar sits on your taskbar."),
+             ("Privacy and updates", "Your data on this PC, and keeping Nebula current."))
+    def __init__(self, app, page=None):
+        super().__init__("Nebula settings"); self.app = app; c = app.cfg; self.setFixedWidth(760 + SHADOW * 2)
+        # A sidebar of categories; each category is its own page, which scrolls
+        # inside the dialog so it fits any screen and scaling.
+        top = QHBoxLayout(); top.setSpacing(16); self.body.addLayout(top, 1)
+        side = QVBoxLayout(); side.setSpacing(8); side.setContentsMargins(0, 0, 0, 0)
+        self.finder = QLineEdit(); self.finder.setPlaceholderText("Find a setting"); self.finder.setClearButtonEnabled(True); self.finder.setFixedWidth(184)
+        self.finder.setAccessibleName("Find a setting")
+        self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setFixedWidth(184); self.nav.setAccessibleName("Settings categories")
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.addWidget(self.finder); side.addWidget(self.nav, 1); top.addLayout(side)
+        self.stack = QStackedWidget(); top.addWidget(self.stack, 1)
+        self.pages = {}; self.page_text = {}
+        for name, note in self.PAGES:
+            scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+            inner = QWidget(); v = QVBoxLayout(inner); v.setContentsMargins(0, 0, 8, 0); v.setSpacing(10)
+            t = QLabel(name); t.setObjectName("pagetitle"); v.addWidget(t)
+            n = QLabel(note); n.setObjectName("muted"); n.setWordWrap(True); v.addWidget(n); v.addSpacing(2)
+            scroll.setWidget(inner); self.stack.addWidget(scroll); self.pages[name] = v
+            QListWidgetItem(name, self.nav).setSizeHint(QSize(184, 32))
+        self.nav.currentRowChanged.connect(lambda i: i >= 0 and self.stack.setCurrentIndex(i))
+        def section(page, name=None):
+            lay = self.pages[page]
+            if name: l = QLabel(name.upper()); l.setObjectName("section"); lay.addWidget(l)
+            f, inner = card(); lay.addWidget(f); return inner
         s = section("AI provider")
         self.profiles = [providers.Profile(**p.to_dict()) for p in (getattr(app, "profiles", None) or providers.defaults())]
         self.cur = c.get("provider", "groq") if any(p.id == c.get("provider") for p in self.profiles) else "groq"
@@ -1132,7 +1159,7 @@ class Preferences(GlassDialog):
         for code, name in (("brief", "Brief"), ("balanced", "Balanced"), ("detailed", "Detailed")): self.reply_style.addItem(name, code)
         self.reply_style.setCurrentIndex(max(0, self.reply_style.findData(c.get("reply_style", "balanced"))))
         s.addWidget(setting_row("Reply style", "How much Nebula says in each bubble.", self.reply_style))
-        s = section("Tools")
+        s = section("Tools and apps", "On your PC and the web")
         self.web = Toggle(c["web"]); s.addWidget(setting_row("Search the web", "Look things up and read pages when Nebula isn't sure or needs current info.", self.web))
         s.addWidget(divider())
         self.controls = Toggle(c["controls"]); s.addWidget(setting_row("Read app controls",
@@ -1180,7 +1207,22 @@ class Preferences(GlassDialog):
         s.addWidget(setting_row("Voice", "Natural voices sound human; Windows voices are the classic ones.", self.tts_voice))
         s.addWidget(divider())
         s.addWidget(setting_row("Speaking speed", "−5 slowest, 0 normal, 5 fastest.", [self.tts_rate, test]))
-        s = section("Cursor")
+        s = section("Companion", "Where it waits")
+        self.pet_home = QComboBox(); self.pet_home.setFixedWidth(190)
+        for code, name in (("cursor", "Follow my cursor"), ("bar", "In the search bar")): self.pet_home.addItem(name, code)
+        self.pet_home.setCurrentIndex(max(0, self.pet_home.findData(c.get("pet_home", "cursor"))))
+        s.addWidget(setting_row("Where Nebula waits", "Following your cursor, Nebula tags along as you move and is right there when you ask. In the search bar, it pops out only when needed.", self.pet_home))
+        s.addWidget(divider())
+        self.pet_return = Toggle(c.get("pet_return",True)); self.pet_return.setAccessibleName("Return companion to taskbar")
+        s.addWidget(setting_row("Return to taskbar", "When off, Nebula stays on your desktop after a task.",self.pet_return))
+        s.addWidget(divider())
+        self.pet_linger = QSpinBox(); self.pet_linger.setRange(0,120); self.pet_linger.setSuffix(" s"); self.pet_linger.setValue(c.get("pet_linger",8)); self.pet_linger.setFixedWidth(85); self.pet_linger.setAccessibleName("Time to stay before returning")
+        def waits_in_bar(*_):   # returning and lingering only apply when Nebula waits in the search bar
+            bar = self.pet_home.currentData() == "bar"
+            self.pet_return.setEnabled(bar); self.pet_linger.setEnabled(bar and self.pet_return.isChecked())
+        self.pet_return.toggled.connect(waits_in_bar); self.pet_home.currentIndexChanged.connect(waits_in_bar); waits_in_bar()
+        s.addWidget(setting_row("Stay out for", "Extra time after the reply disappears.",self.pet_linger))
+        s = section("Companion", "Look and motion")
         self.cur_style = QComboBox(); self.cur_style.setFixedWidth(150)
         self.cur_style.setAccessibleName("Cursor style")
         for code, name in (("nebula", "Nebula"), ("white", "Classic white"), ("black", "Classic black"), ("custom", "Custom colors")): self.cur_style.addItem(name, code)
@@ -1233,18 +1275,6 @@ class Preferences(GlassDialog):
         for control in (self.speed, self.trail):
             control.setDisabled(self.reduce_motion.isChecked())
             self.reduce_motion.toggled.connect(control.setDisabled)
-        s = section("Companion")
-        self.pet_home = QComboBox(); self.pet_home.setFixedWidth(190)
-        for code, name in (("bar", "In the search bar"), ("cursor", "Next to my cursor")): self.pet_home.addItem(name, code)
-        self.pet_home.setCurrentIndex(max(0, self.pet_home.findData(c.get("pet_home", "bar"))))
-        s.addWidget(setting_row("Where Nebula waits", "Next to your cursor, Nebula tags along as you move and is right there when you ask.", self.pet_home))
-        s.addWidget(divider())
-        self.pet_return = Toggle(c.get("pet_return",True)); self.pet_return.setAccessibleName("Return companion to taskbar")
-        s.addWidget(setting_row("Return to taskbar", "When off, Nebula stays on your desktop after a task.",self.pet_return))
-        s.addWidget(divider())
-        self.pet_linger = QSpinBox(); self.pet_linger.setRange(0,120); self.pet_linger.setSuffix(" s"); self.pet_linger.setValue(c.get("pet_linger",8)); self.pet_linger.setFixedWidth(85); self.pet_linger.setAccessibleName("Time to stay before returning")
-        self.pet_linger.setEnabled(self.pet_return.isChecked()); self.pet_return.toggled.connect(self.pet_linger.setEnabled)
-        s.addWidget(setting_row("Stay out for", "Extra time after the reply disappears.",self.pet_linger))
         s = section("Memory and agents")
         self.memory_toggle = Toggle(c.get("memory", True)); s.addWidget(setting_row("Remember things about me",
             "Say “remember …” and Nebula keeps it, on this PC only. Never passwords or card numbers. Manage it in the hub.", self.memory_toggle))
@@ -1260,7 +1290,7 @@ class Preferences(GlassDialog):
         s.addWidget(divider())
         self.usage_warn = Toggle(c.get("usage_warn", True)); s.addWidget(setting_row("Usage heads-up",
             "Warn me once a day when my provider's daily request limit is nearly used up.", self.usage_warn))
-        s = section("Apps")
+        s = section("Tools and apps", "Apps Nebula prepares things in")
         from . import integrations
         self.email_app = QComboBox(); self.email_app.setFixedWidth(190)
         for code, name in integrations.EMAIL_APPS: self.email_app.addItem(name, code)
@@ -1278,7 +1308,7 @@ class Preferences(GlassDialog):
         s.addWidget(row); s.addWidget(divider())
         self.notion_parent = QLineEdit(c.get("notion_parent", "")); self.notion_parent.setFixedWidth(220); self.notion_parent.setPlaceholderText("Link to the shared page")
         s.addWidget(setting_row("Notion page", "New pages from Nebula and its agents go inside this one.", self.notion_parent))
-        s = section("Privacy and data")
+        s = section("Privacy and updates", "Your data")
         data = QPushButton("Open"); data.setObjectName("ghost"); data.clicked.connect(lambda: self.open_folder(settings.ROOT))
         s.addWidget(setting_row("Your data", "Settings, memory, reminders, routines, notes and recent conversation are kept on this PC in one folder.", data))
         s.addWidget(divider())
@@ -1299,22 +1329,44 @@ class Preferences(GlassDialog):
             self.native.setEnabled(mode != 2)
         s.addWidget(divider())
         self.start = Toggle(c["startup"]); s.addWidget(setting_row("Launch with Windows", None, self.start))
-        s = section("Updates")
+        s = section("Privacy and updates", "Updates")
         self.updates = Toggle(c.get("updates", True)); s.addWidget(setting_row("Check for updates automatically", "Looks at GitHub Releases every few hours. Updates are checksum-verified.", self.updates))
         s.addWidget(divider())
         self.check_btn = QPushButton("Check now"); self.check_btn.clicked.connect(lambda: app.check_updates(manual=True))
         self.version_row = setting_row(f"Nebula Desk v{__version__}", "Settings and your API key are kept when updating.", self.check_btn); s.addWidget(self.version_row)
         if app.update: self.show_update(app.update)
+        s.addWidget(divider())
+        tour = QPushButton("Take the tour"); tour.setObjectName("ghost"); tour.clicked.connect(lambda: (self.reject(), QTimer.singleShot(300, app.tour)) if hasattr(app, "tour") else None)
+        s.addWidget(setting_row("About Nebula", "Nebula Desk by Milkdromeda Studios: an AI buddy that sees your screen, points the way and can do things for you.", tour))
+        for name, lay in self.pages.items():
+            lay.addStretch(1)
+            box = lay.parentWidget()
+            self.page_text[name] = " ".join(w.text().lower() for kind in (QLabel, QPushButton) for w in box.findChildren(kind))
+        self.finder.textChanged.connect(self.filter_pages)
+        self.show_page(page if page in self.pages else "Assistant")
         b = self.body; self.fit_height()
-        hint = QLabel("Ctrl+Alt+Space ask · hold Ctrl+Alt+V talk · hold Ctrl+Alt+D dictate · Win key search works as usual"); hint.setObjectName("muted"); b.addWidget(hint)
+        hint = QLabel("Ctrl+Alt+Space ask · hold Ctrl+Alt+V talk · hold Ctrl+Alt+D dictate · Esc stops · Win key search works as usual"); hint.setObjectName("muted"); b.addWidget(hint)
         cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject)
         save = QPushButton("Save"); save.setObjectName("primary"); save.setDefault(True); save.clicked.connect(self.apply)
         b.addLayout(buttons(cancel, save))
     def fit_height(self):
-        """Show every section when it fits; otherwise scroll within the screen."""
+        """Tall enough for most pages; the rest scroll within the screen."""
         scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         room = (scr.availableGeometry().height() if scr else 900) - 170 - SHADOW * 2
-        self.scroll.setFixedHeight(max(240, min(self.sections.sizeHint().height() + 4, room)))
+        self.stack.setFixedHeight(max(300, min(560, room)))
+    def show_page(self, name):
+        """Open a category by name (the sidebar follows)."""
+        names = [n for n, _ in self.PAGES]
+        if name in names: self.nav.setCurrentRow(names.index(name)); self.stack.setCurrentIndex(names.index(name))
+    def page(self): return self.PAGES[self.stack.currentIndex()][0]
+    def filter_pages(self, text):
+        """Show only the categories that have a setting matching what's typed."""
+        q = " ".join(text.lower().split()); first = None
+        for i, (name, note) in enumerate(self.PAGES):
+            hit = not q or q in name.lower() or q in note.lower() or q in self.page_text.get(name, "")
+            self.nav.item(i).setHidden(not hit)
+            if hit and first is None: first = i
+        if first is not None and self.nav.item(self.nav.currentRow()).isHidden(): self.nav.setCurrentRow(first)
     @staticmethod
     def skills_note():
         n = skills.count(); return f"{n} saved" if n else "None yet"
@@ -1528,7 +1580,7 @@ class Controller(QObject):
         self.voice_stop = threading.Event(); self.voice_cancel = False; self.listening = False
         natural = voice.NaturalSpeaker(windows.WavePlayer) if windows.WIN else None
         self.speaker = voice.Voices(windows.Speaker(), natural); self.via_voice = False; self.voice_downloading = False; self.voice_tipped = False; self.talking = False; self.last_model = ""
-        self.update = None; self.updating = False; self.notified_version = ""
+        self.update = None; self.updating = False; self.notified_version = ""; self.settings_page = None
         # Walkthroughs, autopilot, drawing, memory, reminders and background agents.
         self.capture_rects = []; self.capture_screens = []; self.guide = None; self.guide_wait = None; self.auto = None; self.plan_done = None
         self.guide_wish = 0; self.round_acted = False; self.acted_step = None; self.round_screen = False; self.pending = ""; self.target_fg = None; self.allow = False
@@ -1544,27 +1596,45 @@ class Controller(QObject):
         self.bar.reposition(); self.bar.flash_pet()
         self.refresh_pet()
         self.tray = QSystemTrayIcon(brand.app_icon(), self); self.tray.setToolTip(f"Nebula Desk {__version__}")
-        m = self.menu = QMenu(); m.setWindowFlag(F.FramelessWindowHint, True); m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(STYLE)
+        def menu(parent=None, title=""):
+            """A themed menu or submenu (frameless and see-through, so the rounded panel shows)."""
+            sub = parent.addMenu(title) if parent else QMenu()
+            sub.setWindowFlag(F.FramelessWindowHint, True); sub.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); sub.setStyleSheet(STYLE)
+            return sub
+        m = self.menu = menu()
+        head = m.addAction(f"Nebula Desk {__version__}"); head.setEnabled(False)
         m.addAction("Ask Nebula\tCtrl+Alt+Space", self.focus_input)
         m.addAction("Talk to Nebula\tHold Ctrl+Alt+V", lambda: self.voice())
         m.addAction("Dictate into any app\tHold Ctrl+Alt+D", lambda: self.dictate())
         self.stop_action = m.addAction("Stop\tEsc", self.abort); self.stop_action.setEnabled(False)
         m.addSeparator()
-        self.hub_action = m.addAction("Agents and routines…", lambda: self.open_hub("Agents"))
-        m.addAction("Reminders, notes and memory…", lambda: self.open_hub("Reminders"))
-        m.addSeparator()
-        self.vision = m.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.triggered.connect(self.toggle_vision)
-        self.act_toggle = m.addAction("Click and type when asked"); self.act_toggle.setCheckable(True); self.act_toggle.triggered.connect(self.toggle_actions)
-        self.provider_menu = m.addMenu("AI provider"); self.provider_menu.setStyleSheet(STYLE)
+        sub = self.assistant_menu = menu(m, "Assistant")
+        self.vision = sub.addAction("Screen vision"); self.vision.setCheckable(True); self.vision.triggered.connect(self.toggle_vision)
+        self.act_toggle = sub.addAction("Click and type when I ask"); self.act_toggle.setCheckable(True); self.act_toggle.triggered.connect(self.toggle_actions)
+        self.draw_toggle = sub.addAction("Draw on my screen"); self.draw_toggle.setCheckable(True); self.draw_toggle.triggered.connect(lambda yes: self.set_option("draw", yes))
+        self.talk_toggle = sub.addAction("Read replies aloud"); self.talk_toggle.setCheckable(True); self.talk_toggle.triggered.connect(lambda yes: self.set_option("talk", "always" if yes else "voice"))
+        sub.addSeparator()
+        self.provider_menu = menu(sub, "AI provider")
         self.provider_menu.aboutToShow.connect(self.fill_provider_menu)
+        sub = self.companion_menu = menu(m, "Companion")
+        self.follow_action = sub.addAction("Follow my cursor"); self.follow_action.setCheckable(True); self.follow_action.triggered.connect(self.set_follow_mode)
+        self.pet_toggle = sub.addAction("Pet appearance"); self.pet_toggle.setCheckable(True); self.pet_toggle.setChecked(self.cfg.get("pet_mode",True)); self.pet_toggle.triggered.connect(self.set_pet_mode)
+        sub.addAction("♥ Companion home…", self.open_pet)
+        sub.addSeparator()
+        sub.addAction("Show / hide Nebula", self.toggle)
+        sub = self.hub_menu = menu(m, "Hub")
+        self.hub_action = sub.addAction("Agents and routines…", lambda: self.open_hub("Agents"))
+        sub.addAction("Reminders…", lambda: self.open_hub("Reminders"))
+        sub.addAction("Notes…", lambda: self.open_hub("Notes"))
+        sub.addAction("Memory…", lambda: self.open_hub("Memory"))
+        sub = self.help_menu = menu(m, "Help")
+        sub.addAction("Take the tour", self.tour)
+        sub.addAction("What can Nebula do?", lambda: self.submit("what can you do?"))
+        sub.addAction("Last reply / code", self.show_code)
+        sub.addSeparator()
+        self.update_action = sub.addAction("Check for updates", lambda: self.check_updates(manual=True))
         m.addSeparator()
-        m.addAction("♥ Companion home…", self.open_pet)
-        self.pet_toggle = m.addAction("Pet appearance"); self.pet_toggle.setCheckable(True); self.pet_toggle.setChecked(self.cfg.get("pet_mode",True)); self.pet_toggle.triggered.connect(self.set_pet_mode)
-        self.follow_action = m.addAction("Follow my cursor"); self.follow_action.setCheckable(True); self.follow_action.triggered.connect(self.set_follow_mode)
-        m.addAction("Last reply / code", self.show_code); m.addAction("Take the tour", self.tour)
-        m.addAction("Show / hide overlays", self.toggle); m.addAction("Settings…", self.open_settings)
-        self.update_action = m.addAction("Check for updates", lambda: self.check_updates(manual=True))
-        m.addSeparator()
+        m.addAction("Settings…", self.open_settings)
         self.placement = m.addAction("Search: detecting…"); self.placement.setEnabled(False)
         m.addAction("Quit Nebula", self.quit)
         self.tray.setContextMenu(m); self.tray.activated.connect(self.activated); self.tray.messageClicked.connect(self.message_clicked)
@@ -1594,6 +1664,52 @@ class Controller(QObject):
     def sync_menu(self):
         self.vision.setChecked(self.cfg["screen"]); self.act_toggle.setChecked(self.cfg["actions"])
         self.follow_action.setChecked(self.cfg.get("pet_home") == "cursor")
+        self.draw_toggle.setChecked(self.cfg.get("draw", True)); self.talk_toggle.setChecked(self.cfg.get("talk", "voice") == "always")
+        self.pet_toggle.setChecked(self.cfg.get("pet_mode", True))
+    def set_option(self, key, value):
+        """Change one simple setting from the menu or by asking Nebula."""
+        self.cfg[key] = value
+        try: settings.save(self.cfg)
+        except OSError: pass
+        self.sync_menu()
+    def self_snapshot(self):
+        """How Nebula is set up right now, for questions about itself."""
+        c = self.cfg
+        return dict(version=__version__, follow_cursor=c.get("pet_home") == "cursor", screen_vision=bool(c["screen"]), click_and_type=bool(c["actions"]),
+                    draw=bool(c.get("draw", True)), read_aloud=c.get("talk", "voice") == "always", talk_to_nebula=bool(c.get("voice", True)),
+                    reply_style=c.get("reply_style", "balanced"), memory=bool(c.get("memory", True)), pet=bool(c.get("pet_mode", True)),
+                    walkthroughs=bool(c.get("guide", True)), web_search=bool(c.get("web", True)), provider=self.api().name)
+    def change_self(self, kind, value):
+        """One change to Nebula's own settings. The companion settles into its
+        new place once the current reply is done."""
+        if kind == "follow": self.set_option("pet_home", "cursor" if value else "bar")
+        elif kind == "vision": self.set_option("screen", bool(value))
+        elif kind == "actions": self.set_option("actions", bool(value))
+        elif kind == "draw": self.set_option("draw", bool(value))
+        elif kind == "read_aloud": self.set_option("talk", "always" if value else "voice")
+        elif kind == "style" and value in ("brief", "balanced", "detailed"): self.set_option("reply_style", value)
+    def open_self(self, what):
+        where, page = what if isinstance(what, tuple) else (what, None)
+        if where == "settings": self.open_settings(page)
+        elif where == "hub": self.open_hub(page or "Agents")
+        elif where == "tour": self.tour()
+        elif where == "companion": self.open_pet()
+        elif where == "updates": self.check_updates(manual=True)
+    def apply_self(self, changes):
+        """Changes the model made because the user asked it to. Turning screen
+        vision on still asks the user; windows open once the reply is done."""
+        for ch in changes:
+            if "set" in ch:
+                if ch["set"] == "vision" and ch.get("on"): self.when_idle(lambda: self.cfg["screen"] or self.toggle_vision(True))
+                else: self.change_self(ch["set"], ch.get("on", ch.get("value")))
+            else:
+                target = (ch["open"], ch.get("page")) if ch["open"] in ("settings", "hub") else ch["open"]
+                self.when_idle(lambda target=target: self.open_self(target))
+    def when_idle(self, fn, tries=0):
+        if self.busy or self.listening:
+            if tries < 60: QTimer.singleShot(500, lambda: self.when_idle(fn, tries + 1))
+            return
+        fn()
     def activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger: self.open_pet()
 
@@ -1962,12 +2078,17 @@ class Controller(QObject):
         if self.busy or self.hidden: return
         self.cursor.clear()
         self.out(lambda: self.cursor.go(self.hover_point(), lambda: self.cursor.message(text, self.retreat, hold=hold)))
-    def open_settings(self):
+    def open_settings(self, page=None):
         if self.busy: return
-        if self.dialog: self.dialog.raise_(); self.dialog.activateWindow(); return
-        self.dialog = Preferences(self); self.dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose); self.dialog.finished.connect(self.prefs_closed)
+        if not page and not self.api().ready(): page = "AI provider"   # nothing works until there's a key
+        if self.dialog:
+            if page: self.dialog.show_page(page)
+            self.dialog.raise_(); self.dialog.activateWindow(); return
+        self.dialog = Preferences(self, page or self.settings_page); self.dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose); self.dialog.finished.connect(self.prefs_closed)
         self.dialog.show(); self.dialog.raise_(); self.dialog.activateWindow()
-    def prefs_closed(self, _): self.dialog = None; self.sync_menu()
+    def prefs_closed(self, _):
+        if self.dialog: self.settings_page = self.dialog.page()
+        self.dialog = None; self.sync_menu()
     def toggle_vision(self, yes):
         if self.busy: self.sync_menu(); return
         if yes: yes = question("Turn on screen vision?", "Each prompt you send will include a screenshot of the current monitor and detected text, sent to your AI provider. Nothing is captured while idle.", "Turn on")
@@ -1988,7 +2109,8 @@ class Controller(QObject):
         if self.busy or self.listening: return
         self.pet_return_timer.stop()
         if self.local_command(prompt): return
-        local=smalltalk_reply(prompt)
+        cmd=self_command(prompt)
+        local=about_reply(cmd[1]) if cmd and cmd[0]=="about" else (smalltalk_reply(prompt),) if smalltalk_reply(prompt) else None
         if not local and not self.api().ready(): self.bar.entry.setText(prompt); self.open_settings(); return
         if not self.via_voice: usage.begin()
         self.speaker.stop(); self.talk_mode(self.via_voice); self.via_voice = False
@@ -2004,7 +2126,7 @@ class Controller(QObject):
         self.capture_screens=self.capture_targets(); self.capture_screen=self.capture_screens[0]
         if local:
             self.allow=False; self.auto=None; self.guide_wish=0
-            self.receive(Plan((Step(local),)), "Local companion", ""); return
+            self.receive(Plan(tuple(Step(t) for t in local)), "Local companion", ""); return
         self.status="Thinking…"; self.hovering=False
         screen,_,_=self.round_policy
         if self.guide_wish==2: screen=True   # "walk me through…" always needs to see the screen
@@ -2097,6 +2219,7 @@ class Controller(QObject):
         if self.guide: extra["guide"]=dict(goal=self.guide["goal"],done_steps=self.guide["done_steps"][-10:],step_number=len(self.guide["done_steps"])+1)
         if self.auto: extra["autopilot"]=dict(goal=self.auto["goal"],round=self.round_n,max_rounds=1+c.get("autopilot",3),actions_done=self.auto["actions_done"][-20:])
         if self.apps_allowed: extra["apps_allowed"]=list(self.apps_allowed)
+        if about_self(prompt): extra["nebula"]=self.self_snapshot()
         return extra
     def request(self,prompt,raw):
         self.pending=prompt; self.status=("Checking your screen…" if self.round_n>1 else "Looking at your screen…") if raw else "Thinking…"; self.hovering=False
@@ -2138,6 +2261,7 @@ class Controller(QObject):
         else: self.history = (self.history + [turn])[-6:]
         save_history(self.history)
         self.apply_apps(plan.apps); self.learn_facts(plan.memory)
+        if plan.nebula and about_self(self.pending): self.apply_self(plan.nebula)   # only when the user's own words were about Nebula
         cost = usage.summary(); self.last_model = model; self.usage_heads_up(model)
         if cost: self.last_reply += "\n\n" + cost
         left = usage.left(model)
@@ -2315,6 +2439,14 @@ class Controller(QObject):
         """Memory, reminders, routines and background agents are handled here,
         before (and without) any request to the AI provider."""
         now = datetime.datetime.now()
+        cmd = self_command(prompt)
+        if cmd and cmd[0] != "about" and cmd[1] is not None:
+            kind, value = cmd
+            if kind == "open": self.open_self(value); return True
+            if kind == "vision" and value:
+                if not self.cfg["screen"]: self.toggle_vision(True)
+                self.reply_local(describe_change(cmd) if self.cfg["screen"] else "Okay, screen vision stays off. Turn it on any time from tray → Assistant.", "Settings"); return True
+            self.change_self(kind, value); self.reply_local(describe_change(cmd), "Settings"); return True
         cmd = memory_command(prompt)
         if cmd:
             kind, text = cmd
@@ -2471,8 +2603,8 @@ class Controller(QObject):
         elif i == 2: self.hub.refresh_reminders()
 
     # ------------------------------------------------------- onboarding ---
-    WHATS_NEW = ("New in Nebula: walkthroughs that wait for you, drawing on screen, hold-to-talk (Ctrl+Alt+V), "
-                 "dictation into any app (Ctrl+Alt+D), reminders, memory and background agents. Tray → Take the tour.")
+    WHATS_NEW = ("New in Nebula: I follow your cursor now (tray → Companion to change it), the menus and settings are sorted into "
+                 "categories, and you can ask me about myself or tell me to change my settings, like “stop following me”.")
     def first_run(self):
         seen = self.cfg.get("tour_seen", "")
         if seen != __version__:
@@ -2482,23 +2614,40 @@ class Controller(QObject):
             except OSError: pass
             if not upgrading: QTimer.singleShot(600, self.tour)
             else: self.tray.showMessage(f"Nebula Desk {__version__}", self.WHATS_NEW, brand.app_icon())
+            if upgrading: QTimer.singleShot(6000, self.offer_vision)   # new installs are asked at the end of the tour
         self.companion_follow()
+    def offer_vision(self, tries=0):
+        """Ask once: Nebula can only find, circle and point at things it can see."""
+        if self.cfg.get("screen") or self.cfg.get("vision_asked"): return
+        if self.busy or self.listening or self.dialog or self.hidden:
+            if tries < 20: QTimer.singleShot(15000, lambda: self.offer_vision(tries + 1))
+            return
+        self.cfg["vision_asked"] = True
+        yes = question("Let Nebula see your screen?",
+                       "Then Nebula can find, circle and point at what you ask about, and walk you through things step by step. "
+                       "A small model checks each request first, and a screenshot goes to your AI provider only when that request needs one. "
+                       "Nothing is captured while idle. Change it any time: tray → Assistant → Screen vision.", "Turn on", "Not now")
+        self.cfg["screen"] = bool(yes)
+        try: settings.save(self.cfg)
+        except OSError: pass
+        self.sync_menu()
     def tour(self):
         """A short guided tour: what Nebula does and how to call it."""
         if self.busy or self.listening: return
         self.busy = True; self.hidden = False; self.bar.busy(True); self.cursor.clear(); self.layout(); self.stop_action.setEnabled(True)
         g = self.qt.primaryScreen().availableGeometry(); c = QPointF(g.center()); bar = QPointF(self.bar.home_point())
         steps = [
-            (c, "Hi, I'm Nebula, your desktop buddy. Ask me anything about what's on your screen and I'll point the way.", ""),
+            (c, "Hi, I'm Nebula, your desktop buddy. I'll tag along next to your cursor. Ask me anything about your screen and I'll point the way.", ""),
             (bar + QPointF(0, -70) if bar.y() > g.center().y() else bar + QPointF(0, 70), "Type here, or press Ctrl+Alt+Space from anywhere. Hold Ctrl+Alt+V to talk to me instead.", "Ask"),
             (c + QPointF(-160, 60), "Say “walk me through…” and I'll show one step at a time, wait for you to do it, then show the next.", "Guide"),
             (c + QPointF(160, -40), "I can draw on your screen too, to circle and point at things. Hold Ctrl+Alt+D to dictate into any app.", "Draw"),
             (c, "Try “remind me to stretch in 20 minutes”, or “agent: research quiet dishwashers” to have me work in the background.", "More"),
+            (c, "Ask me about myself, or tell me to change: “stop following me”, “open voice settings”. Everything else is in my tray menu.", "You"),
         ]
         demo = [("circle", QRectF(c.x() + 100, c.y() - 90, 140, 60), None, "like this")]
         def run(i=0):
             if not self.busy: return
-            if i >= len(steps): self.finish(); self.retreat(); return
+            if i >= len(steps): self.finish(); self.retreat(); QTimer.singleShot(1500, self.offer_vision); return
             point, text, badge = steps[i]
             def say():
                 if badge == "Draw" and self.cfg.get("draw", True): self.sketch.draw(demo)

@@ -16,6 +16,11 @@ QLabel {{ background:transparent; }}
 QLabel#muted {{ color:{MUTED}; font-size:11px; }}
 QLabel#section {{ color:{MUTED}; font-size:11px; font-weight:600; letter-spacing:.4px; padding:2px 2px 0 2px; }}
 QLabel#title {{ font-size:13px; font-weight:600; }}
+QLabel#pagetitle {{ font-size:18px; font-weight:600; padding:0 2px; }}
+QListWidget#nav {{ background:transparent; border:none; outline:none; }}
+QListWidget#nav::item {{ padding:0 10px; border-radius:6px; margin:1px 0; color:{MUTED}; }}
+QListWidget#nav::item:hover {{ background:rgba(255,255,255,12); color:{TEXT}; }}
+QListWidget#nav::item:selected {{ background:rgba(139,92,246,70); color:white; }}
 QFrame#card {{ background:rgba(255,255,255,9); border:1px solid rgba(255,255,255,16); border-radius:8px; }}
 QFrame#divider {{ background:rgba(255,255,255,24); max-height:1px; min-height:1px; border:none; }}
 QLineEdit,QPlainTextEdit,QSpinBox,QComboBox {{
@@ -185,9 +190,9 @@ def buttons(*items):
     return row
 
 
-def question(title, message, ok="Enable"):
+def question(title, message, ok="Enable", no="Cancel"):
     d = GlassDialog(title, message); d.setMinimumWidth(380)
-    cancel = QPushButton("Cancel"); cancel.clicked.connect(d.reject)
+    cancel = QPushButton(no); cancel.clicked.connect(d.reject)
     yes = QPushButton(ok); yes.setObjectName("primary"); yes.clicked.connect(d.accept); yes.setDefault(True)
     d.body.addLayout(buttons(cancel, yes))
     return d.exec() == QDialog.DialogCode.Accepted

@@ -191,11 +191,12 @@ class SettingsDialog(unittest.TestCase):
     def test_switch_add_and_save_providers_and_cursor(self):
         keys={"groq":"gsk_a","openai":"sk-old"}; f,d=self.make(keys)
         with mock.patch("nebula.settings.get_key", side_effect=lambda pid="groq": keys.get(pid,"")):
+            d.show_page("AI provider"); self.assertEqual(d.page(),"AI provider")   # rows show on their own category's page
             self.assertEqual(d.prov.currentData(),"groq"); self.assertFalse(d.base_row.isVisibleTo(d)); self.assertEqual(d.model.currentText(),"Automatic")
             d.prov.setCurrentIndex(d.prov.findData("openai")); self.assertEqual(d.key.text(),"sk-old"); d.key.setText("sk-new"); d.model.setCurrentText("gpt-5")
             d.prov.setCurrentIndex(d.prov.findData("ollama")); self.assertTrue(d.base_row.isVisibleTo(d)); self.assertFalse(d.key_row.isVisibleTo(d))
             d.add_custom(); d.name_edit.setText("Work"); d.base_edit.setText("https://llm.example.com/v1/"); d.model.setCurrentText("big-model")
-            d.cur_style.setCurrentIndex(d.cur_style.findData("custom")); self.assertTrue(d.colors_box.isVisibleTo(d)); d.colors["cursor_fill"]="#34d399"
+            d.show_page("Companion"); d.cur_style.setCurrentIndex(d.cur_style.findData("custom")); self.assertTrue(d.colors_box.isVisibleTo(d)); d.colors["cursor_fill"]="#34d399"
             saved={}; writes=[]
             f.load_provider=lambda: None; f.cursor=mock.Mock(); f.sync_menu=lambda: None; f.layout=lambda: None; f.bar=mock.Mock()
             with mock.patch("nebula.settings.save", side_effect=saved.update), mock.patch("nebula.settings.startup"), \
@@ -206,6 +207,18 @@ class SettingsDialog(unittest.TestCase):
         by={p["id"]:p for p in saved["providers"]}
         self.assertEqual(by["openai"]["model"],"gpt-5"); self.assertEqual(by["custom-1"],dict(id="custom-1",preset="custom",name="Work",base="https://llm.example.com/v1",model="big-model",vision=""))
         self.assertEqual((saved["cursor_style"],saved["cursor_fill"]),("custom","#34d399"))
+    def test_categories_and_finding_a_setting(self):
+        f,d=self.make({}); self.addCleanup(d.close)
+        names=[d.nav.item(i).text() for i in range(d.nav.count())]
+        self.assertEqual(names,[n for n,_ in d.PAGES]); self.assertEqual(d.stack.count(),len(names)); self.assertEqual(d.page(),"Assistant")
+        d.finder.setText("dictation")
+        shown=[d.nav.item(i).text() for i in range(d.nav.count()) if not d.nav.item(i).isHidden()]
+        self.assertEqual(shown,["Voice"]); self.assertEqual(d.page(),"Voice")
+        d.finder.setText(""); self.assertTrue(all(not d.nav.item(i).isHidden() for i in range(d.nav.count())))
+        from nebula.ui import Preferences
+        with mock.patch("nebula.settings.get_key", return_value=""), mock.patch("nebula.voice.installed", return_value=False):
+            e=Preferences(f,"Search bar")
+        self.addCleanup(e.close); self.assertEqual(e.page(),"Search bar")
     def test_insecure_custom_server_is_refused(self):
         f,d=self.make({}); d.add_custom(); d.base_edit.setText("http://api.example.com/v1")
         with mock.patch("nebula.ui.warning") as w, mock.patch("nebula.settings.save") as save:

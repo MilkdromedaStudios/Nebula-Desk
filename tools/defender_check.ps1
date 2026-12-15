@@ -4,12 +4,15 @@
   would, and fails if anything is flagged.
 .DESCRIPTION
   GitHub's Windows runners exclude their drives from Defender and turn most of
-  its protection off. This script restores home-PC settings: real-time and
-  cloud protection on, no exclusions, samples never sent. It updates the
-  signatures and makes sure Defender really catches the EICAR test file, then
-  scans every path given. With -Installer it also runs a silent install into
-  a temporary folder with real-time protection on. That is where people saw
-  "Operation did not complete successfully because the file contains a virus".
+  its protection off. This script removes the exclusions and turns cloud
+  protection on (samples are never sent), updates the signatures, and makes
+  sure Defender really catches the EICAR test file. Then it scans every path
+  given. With -Installer it also does a silent install into a temporary
+  folder, scans everything that was installed, and checks Nebula starts.
+  Real-time protection stays off: on these runners it quarantines GitHub's own
+  job process (provjobd.exe) and the runner drops the job. An on-demand scan
+  uses the same engine, signatures and cloud lookups. The runner's exclusions
+  are put back at the end.
 #>
 param(
   [string[]]$Path = @(),
@@ -33,16 +36,18 @@ if (Test-Path $policy) {
   Remove-Item $policy -Recurse -Force -ErrorAction SilentlyContinue
 }
 $pref = Get-MpPreference
+$excluded = @{}
 foreach ($name in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') {
   $items = [string[]]@(@($pref.$name) | Where-Object { $_ })
   if ($items.Count) {
     Write-Host "Removing $name exclusions: $($items -join ', ')"
     $remove = @{}; $remove[$name] = $items
-    try { Remove-MpPreference @remove } catch { Write-Warning "Remove-MpPreference ${name}: $_" }
+    try { Remove-MpPreference @remove; $excluded[$name] = $items } catch { Write-Warning "Remove-MpPreference ${name}: $_" }
   }
 }
+try {
 Set-Pref @{ DisableRealtimeMonitoring = $true }
-Set-Pref @{ DisableArchiveScanning = $false; DisableIOAVProtection = $false; DisableBehaviorMonitoring = $false; DisableScriptScanning = $false }
+Set-Pref @{ DisableArchiveScanning = $false }
 Set-Pref @{ DisableBlockAtFirstSeen = $false; MAPSReporting = 'Advanced'; SubmitSamplesConsent = 'NeverSend' }
 Set-Pref @{ PUAProtection = 'Enabled' }
 # The runner image caps scans at a few percent of the CPU; let them use it all.
@@ -72,13 +77,7 @@ foreach ($item in $Path) {
 }
 
 if ($Installer) {
-  Write-Host '== Installing with real-time protection on'
-  # Defender flags the runner's own job helper (provjobd.exe) and would kill the run.
-  try { Add-MpPreference -ExclusionPath (Join-Path ([IO.Path]::GetTempPath()) 'provjobd*') } catch { Write-Warning "Add-MpPreference: $_" }
-  Set-Pref @{ DisableRealtimeMonitoring = $false }
-  Start-Sleep -Seconds 5
-  $on = (Get-MpComputerStatus).RealTimeProtectionEnabled
-  Write-Host "Real-time protection: $on"
+  Write-Host '== Installing, then scanning what was installed'
   $setup = (Resolve-Path $Installer).Path
   $dir = Join-Path $temp 'nebula-install-test'
   $log = Join-Path $temp 'nebula-install.log'
@@ -86,7 +85,7 @@ if ($Installer) {
     # Not Start-Process -Wait: that also waits for Nebula, which the installer launches and which keeps running.
     $proc = Start-Process -FilePath $setup -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$dir`"", "/LOG=`"$log`""
     if (!$proc.WaitForExit(600000)) { $proc | Stop-Process -Force; throw 'the installer did not finish within 10 minutes' }
-    if (Test-Path $log) { Get-Content $log -Tail 25 | Out-Host }
+    if (Test-Path $log) { Get-Content $log -Tail 12 | Out-Host }
     if ($proc.ExitCode -ne 0 -or !(Test-Path (Join-Path $dir 'NebulaDesk.exe'))) {
       $flagged.Add("$setup (install exit code $($proc.ExitCode))")
     } else {
@@ -94,11 +93,13 @@ if ($Installer) {
       $app = Get-Process NebulaDesk -ErrorAction SilentlyContinue
       Write-Host "Installed. Nebula Desk running 20 s later: $([bool]$app)"
       $app | Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds 2
+      & $mp -Scan -ScanType 3 -File $dir -DisableRemediation | Out-Host
+      if ($LASTEXITCODE -eq 2) { $flagged.Add($dir) }
+      elseif ($LASTEXITCODE -ne 0) { throw "Scanning $dir failed (exit $LASTEXITCODE)." }
     }
   } catch {
     $flagged.Add("$setup ($($_.Exception.Message))")
-  } finally {
-    Set-Pref @{ DisableRealtimeMonitoring = $true }
   }
 }
 
@@ -120,3 +121,9 @@ if ($flagged.Count) {
   throw "Microsoft Defender flagged: $($flagged -join '; ')"
 }
 Write-Host 'Microsoft Defender found nothing.'
+} finally {
+  foreach ($name in $excluded.Keys) {
+    $add = @{}; $add[$name] = $excluded[$name]
+    try { Add-MpPreference @add } catch { Write-Warning "Add-MpPreference ${name}: $_" }
+  }
+}
