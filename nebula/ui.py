@@ -2655,7 +2655,8 @@ class Controller(QObject):
             r = QRectF(self.bar.geometry()); return r if r.width() > 0 else QRectF(self.bar.home_point().x() - 60, self.bar.home_point().y() - 16, 120, 32)
         def tray_rect():
             r = QRectF(self.tray.geometry()) if self.tray else QRectF()
-            return r if r.width() > 0 and QGuiApplication.screenAt(r.center().toPoint()) else QRectF(g.right() - 150, g.bottom() - 6, 36, 36)
+            full = scr.geometry()   # unknown: the notification area's usual spot, bottom right on the taskbar
+            return r if r.width() > 0 and QGuiApplication.screenAt(r.center().toPoint()) else QRectF(full.right() - 190, full.bottom() - 40, 34, 34)
         def beside(r, dx=26):
             """Just right of a rectangle (left of it near the screen's right edge)."""
             x = r.right() + dx if r.right() + dx + 300 < g.right() else r.left() - dx
@@ -2665,11 +2666,16 @@ class Controller(QObject):
             """The badge and title at the top of one card: what gets circled."""
             r = self.welcome.card_rect(key) if self.welcome else QRectF()
             return QRectF(r.left() + 4, r.top() + 4, min(r.width() * .62, 250), 40) if r.width() > 0 else QRectF()
+        def by_card(key):
+            """Outside the window, level with a card, so the bubble never covers the cards."""
+            r = self.welcome.card_rect(key) if self.welcome else QRectF()
+            if r.width() <= 0: return c
+            w = QRectF(self.welcome.frameGeometry()); return beside(QRectF(w.left(), r.top(), w.width(), r.height()), 6)
         def ring(r, label=""): return [("circle", r, None, label)] if r.width() > 0 else []
         def mouse(): p = QCursor.pos(); return QRectF(p.x() - 18, p.y() - 18, 36, 36)
         steps = [
             dict(at=lambda: c, badge="Hello", hold=4200,
-                 text="Hi! I'm Nebula, your desktop buddy from Milkdromeda Studios. Let me show you around. It takes about a minute, and Esc skips it."),
+                 text="Hi! I'm Nebula, your desktop buddy from Milkdromeda Studios. Let me show you around. It takes about a minute and a half; Next speeds it up and Esc skips it."),
             dict(at=lambda: self.cursor_spot(), badge="Hello", marks=lambda: ring(mouse(), "you"),
                  text="I live right next to your cursor and tag along as you move, so I'm always close when you need me. I never get in the way of your clicks."),
             dict(at=lambda: above(bar_rect()), badge="Ask", marks=lambda: ring(bar_rect(), "ask here"),
@@ -2679,7 +2685,7 @@ class Controller(QObject):
         ]
         from .welcome import SECTIONS
         for key, _glyph, title, _bullets in SECTIONS:
-            steps.append(dict(before=lambda key=key: self.welcome and self.welcome.highlight(key), at=lambda key=key: beside(header(key)),
+            steps.append(dict(before=lambda key=key: self.welcome and self.welcome.highlight(key), at=lambda key=key: by_card(key),
                               marks=lambda key=key, title=title: ring(header(key), title), badge=title, hold=4600, text=self.TOUR_SECTIONS.get(key, title)))
         steps += [
             dict(before=lambda: self.welcome and self.welcome.highlight(None), at=lambda: above(self.welcome.examples_rect() if self.welcome else QRectF(c, c), 60), badge="Try it",

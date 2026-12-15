@@ -40,7 +40,7 @@ Nebula Desk isn't code-signed yet, so Windows doesn't know who published it:
 2. Run `setup.bat` once. For later launches, double-click `run.vbs` (no console).
 3. Right-click the Nebula tray icon → Settings and paste a [Groq API key](https://console.groq.com/keys).
 4. Click the Nebula search box on the taskbar or press **Ctrl+Alt+Space**. After the tour, Nebula asks once whether it may see your screen (Screen vision): say yes for screen-aware pointing. Change it any time from Tray → **Assistant**.
-5. First launch plays a guided tour of about a minute. Nebula introduces itself, opens its **Meet Nebula** window and circles each thing it can do, background agents included. **Next ›** speeds it up; Esc or **Skip the tour** ends it. Tray → **Help** → **Take the tour** replays it, and **Help** → **What can Nebula do?** opens the window any time. Click an example in it to try it straight away.
+5. First launch plays a guided tour of about a minute and a half. Nebula introduces itself, opens its **Meet Nebula** window and circles each thing it can do, background agents included. **Next ›** speeds it up; Esc or **Skip the tour** ends it. Tray → **Help** → **Take the tour** replays it, and **Help** → **What can Nebula do?** opens the window any time. Click an example in it to try it straight away.
 
 | Shortcut | What it does |
 | --- | --- |
